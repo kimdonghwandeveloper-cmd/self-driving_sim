@@ -20,6 +20,14 @@ cargo.exe run --locked -p sim-tools -- --fetch-korea-pbf --out cache/pbf --keep-
 
 실제 전국 원본 다운로드·변환·성능 측정(A-2), 갱신(A-3), 화면 출처 표시(A-4)는 별도 검증 대상이다. 계획서 체크는 자동 시험과 사용자 확인 후에만 갱신한다.
 
+### A-1 자동 검증 기록 (2026-11-26)
+
+- 작업 브랜치 `feature/pbf-pipeline`, 검증 코드 `38dcd97`. develop 워크트리에서 구현·커밋하고 test 워크트리의 detached HEAD에서 검사했다. main 병합·push는 하지 않았다.
+- `cargo.exe fmt --all -- --check`, `cargo.exe clippy --locked --all-targets --all-features -- -D warnings` 통과. 전체 Rust 시험 516개 통과, 수동 GLB 입력이 필요한 기존 시험 1개 제외.
+- 새 원본 모듈 시험 8개와 CLI 옵션 시험 1개 포함. 로컬 HTTP 서버로 상태·Content-Length·User-Agent·identity 인코딩 요청·잘린 응답을 확인했고, 주입 전송으로 중간 실패·크기 초과·체크섬 불일치·잘못된 PBF·시각 누락·동일 세대 재사용·손상 세대 거부·보관 정리·기존 원본 보존을 확인했다. 외부 네트워크 다운로드는 실행하지 않았다.
+- `cargo.exe build --locked -p sim-godot`, Godot 4.7.2 headless import(`--frame-delay 1000`), `smoke_test.gd`, `drive_replay_test.gd` 통과. 기존 주행 재생 7개 표본이 일치했다. import에는 PDB 디버그 파일 이름 축약 경고 1건이 있었으며 종료 코드는 0이다.
+- 실제 Geofabrik 서버 다운로드, 실제 전국 PBF의 변환·감사·성능 측정, 별도 PC·사람의 화면 확인은 미수행이다. 계획서 완료 체크는 하지 않았다.
+
 ## 상태: 가상 교육 코스 선택됨 (2026-11-06)
 
 Codex가 제안하고 사용자가 전달한 선택안에 따라 아래 통로를 **가상 교육 코스**로 쓴다.
