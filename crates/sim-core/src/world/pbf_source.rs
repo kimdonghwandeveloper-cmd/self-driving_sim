@@ -73,26 +73,29 @@ pub fn fetch(settings: &FetchSettings) -> Result<FetchResult, String> {
         .timeout_global(Some(settings.timeout))
         .build()
         .into();
-    fetch_with(settings, |url| {
-        let response = agent
-            .get(url)
-            .header("User-Agent", USER_AGENT)
-            .header("Accept-Encoding", "identity")
-            .call()
-            .map_err(|error| format!("PBF HTTP request failed: {error}"))?;
-        if response.status().as_u16() != 200 {
-            return Err(format!("PBF HTTP status: {}", response.status()));
-        }
-        let length = response
-            .headers()
-            .get("content-length")
-            .and_then(|value| value.to_str().ok())
-            .and_then(|value| value.parse::<u64>().ok())
-            .ok_or("PBF response has no valid Content-Length")?;
-        Ok(Reply {
-            length,
-            reader: Box::new(response.into_body().into_reader()),
-        })
+    fetch_with(settings, |url| http_get(&agent, url))
+}
+
+/// HTTP 응답 상태·크기 머리부를 검사하고 메모리 적재 없이 본문 읽기를 넘긴다.
+fn http_get(agent: &ureq::Agent, url: &str) -> Result<Reply, String> {
+    let response = agent
+        .get(url)
+        .header("User-Agent", USER_AGENT)
+        .header("Accept-Encoding", "identity")
+        .call()
+        .map_err(|error| format!("PBF HTTP request failed: {error}"))?;
+    if response.status().as_u16() != 200 {
+        return Err(format!("PBF HTTP status: {}", response.status()));
+    }
+    let length = response
+        .headers()
+        .get("content-length")
+        .and_then(|value| value.to_str().ok())
+        .and_then(|value| value.parse::<u64>().ok())
+        .ok_or("PBF response has no valid Content-Length")?;
+    Ok(Reply {
+        length,
+        reader: Box::new(response.into_body().into_reader()),
     })
 }
 
@@ -331,6 +334,72 @@ mod tests {
     use std::sync::atomic::{AtomicU64, Ordering};
 
     static NEXT: AtomicU64 = AtomicU64::new(0);
+
+    #[test]
+    /// 실제 HTTP 전송은 로컬 서버만 사용해 요청 머리부·상태·크기·중간 잘림을 확인한다.
+    fn http_transport_checks_response_and_streams_body() {
+        use std::net::TcpListener;
+        for (response, expected) in [
+            (
+                "HTTP/1.1 200 OK\r\nContent-Length: 3\r\nConnection: close\r\n\r\nabc",
+                "ok",
+            ),
+            (
+                "HTTP/1.1 200 OK\r\nContent-Length: 5\r\nConnection: close\r\n\r\nabc",
+                "short",
+            ),
+            ("HTTP/1.1 200 OK\r\nConnection: close\r\n\r\nabc", "length"),
+            (
+                "HTTP/1.1 206 Partial Content\r\nContent-Length: 3\r\nConnection: close\r\n\r\nabc",
+                "status",
+            ),
+            (
+                "HTTP/1.1 503 Unavailable\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+                "status",
+            ),
+        ] {
+            let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+            let address = listener.local_addr().unwrap();
+            let worker = std::thread::spawn(move || {
+                let (mut stream, _) = listener.accept().unwrap();
+                stream
+                    .set_read_timeout(Some(Duration::from_secs(5)))
+                    .unwrap();
+                let mut request = Vec::new();
+                let mut byte = [0];
+                while !request.ends_with(b"\r\n\r\n") {
+                    stream.read_exact(&mut byte).unwrap();
+                    request.push(byte[0]);
+                }
+                stream.write_all(response.as_bytes()).unwrap();
+                String::from_utf8(request).unwrap().to_ascii_lowercase()
+            });
+            let agent: ureq::Agent = ureq::Agent::config_builder()
+                .proxy(None)
+                .timeout_global(Some(Duration::from_secs(5)))
+                .build()
+                .into();
+            let result = http_get(&agent, &format!("http://{address}/source"));
+            let request = worker.join().unwrap();
+            assert!(request.contains(&format!("user-agent: {USER_AGENT}")));
+            assert!(request.contains("accept-encoding: identity"));
+            match expected {
+                "ok" | "short" => {
+                    let cache = Cache::new();
+                    let path = cache.0.join("test.part");
+                    let downloaded = download(result.unwrap(), &path, 100);
+                    if expected == "ok" {
+                        assert_eq!(downloaded.unwrap(), 3);
+                        assert_eq!(fs::read(path).unwrap(), b"abc");
+                    } else {
+                        assert!(downloaded.is_err());
+                    }
+                }
+                "length" => assert!(result.err().unwrap().contains("Content-Length")),
+                _ => assert!(result.is_err()),
+            }
+        }
+    }
 
     struct Cache(PathBuf);
 

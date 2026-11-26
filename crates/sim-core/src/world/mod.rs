@@ -19,9 +19,9 @@ pub mod osm_graph;
 pub mod pbf_audit;
 pub mod pbf_compare;
 pub mod pbf_extract;
-pub mod pbf_source;
 #[cfg(test)]
 pub(crate) mod pbf_fixture;
+pub mod pbf_source;
 pub mod places;
 pub mod road_blocks;
 pub mod road_geom;
