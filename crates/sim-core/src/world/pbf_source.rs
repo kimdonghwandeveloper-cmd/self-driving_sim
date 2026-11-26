@@ -253,10 +253,12 @@ fn hashes(path: &Path) -> Result<(String, String), String> {
         md5.update(&buffer[..count]);
         sha256.update(&buffer[..count]);
     }
-    Ok((
-        format!("{:x}", md5.finalize()),
-        format!("{:x}", sha256.finalize()),
-    ))
+    Ok((hex(&md5.finalize()), hex(&sha256.finalize())))
+}
+
+/// 해시 바이트를 고정 두 자리 소문자 16진수로 바꾼다.
+fn hex(bytes: &[u8]) -> String {
+    bytes.iter().map(|byte| format!("{byte:02x}")).collect()
 }
 
 /// 검증한 머리부 시각과 원본 해시로 재현 가능한 세대 이름을 만든다.
@@ -457,7 +459,7 @@ mod tests {
 
     /// 로컬 메모리 전송으로 공식 체크섬 파일과 원본 응답을 흉내 낸다.
     fn receive(settings: &FetchSettings, bytes: &[u8]) -> Result<FetchResult, String> {
-        let checksum = format!("{:x}  {PBF_FILE}\n", Md5::digest(bytes));
+        let checksum = format!("{}  {PBF_FILE}\n", hex(&Md5::digest(bytes)));
         fetch_with(settings, |url| {
             let body = if url.ends_with(".md5") {
                 checksum.as_bytes()
@@ -487,7 +489,7 @@ mod tests {
         let second = receive(&cache.settings(), &bytes).unwrap();
         assert_eq!(first.generation, second.generation);
         assert_eq!(first.meta, read_meta(&first.generation).unwrap());
-        assert_eq!(first.meta.sha256, format!("{:x}", Sha256::digest(&bytes)));
+        assert_eq!(first.meta.sha256, hex(&Sha256::digest(&bytes)));
         assert_eq!(first.meta.bytes, bytes.len() as u64);
         assert!(first.warnings.is_empty());
         assert_eq!(fs::read_dir(&cache.0).unwrap().count(), 1);
@@ -500,7 +502,7 @@ mod tests {
         let cache = Cache::new();
         let bytes = pbf(1_700_000_000);
         let original = receive(&cache.settings(), &bytes).unwrap();
-        let checksum = format!("{:x}", Md5::digest(&bytes));
+        let checksum = hex(&Md5::digest(&bytes));
         for case in [
             "short",
             "long",
@@ -514,7 +516,7 @@ mod tests {
                     let checksum = if case == "checksum" {
                         "0".repeat(32)
                     } else if case == "header" {
-                        format!("{:x}", Md5::digest(b"not a pbf"))
+                        hex(&Md5::digest(b"not a pbf"))
                     } else {
                         checksum.clone()
                     };
@@ -648,7 +650,7 @@ mod tests {
     /// 제공 MD5 문법·파일명 검증과 잘못된 보관 설정 거부를 고정한다.
     fn checksum_and_settings_validation() {
         let md5 = "900150983cd24fb0d6963f7d28e17f72";
-        assert_eq!(format!("{:x}", Md5::digest(b"abc")), md5);
+        assert_eq!(hex(&Md5::digest(b"abc")), md5);
         assert_eq!(
             parse_md5(&format!("{} *{PBF_FILE}\n", md5.to_uppercase())).unwrap(),
             md5
