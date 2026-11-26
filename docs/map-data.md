@@ -1,5 +1,25 @@
 # 지도 자료 (Phase 3-3)
 
+## 전국 원본 받기와 세대 보관 (PLAN-terrain-layers A-1)
+
+명시적으로 요청할 때만 다음 명령으로 Geofabrik 전국 원본과 제공 `.md5`를 받는다. 자동 갱신이나 전국 팩 교체는 하지 않는다.
+
+```powershell
+cargo.exe run --locked -p sim-tools -- --fetch-korea-pbf
+# 보관 위치·세대 수 변경(현재 세대 포함, 기본 2세대)
+cargo.exe run --locked -p sim-tools -- --fetch-korea-pbf --out cache/pbf --keep-generations 2
+```
+
+- 출처: `https://download.geofabrik.de/asia/south-korea-latest.osm.pbf` (Geofabrik/OpenStreetMap, ODbL).
+- HTTP 200·양수 Content-Length·전송 완료 크기·제공 MD5 대조·PBF 전체 블록 파싱을 모두 통과해야 게시한다. 임시 크기 상한은 2 GiB, HTTP 요청별 제한 시간은 30분이다. Content-Length 없는 응답은 거부한다.
+- `cache/pbf/<머리부 복제 시각(Unix 초)>-<SHA-256 앞 16자리>/`에 원본, 제공 체크섬(`source.md5`), 출처·크기·MD5·SHA-256 기록(`meta.toml`)을 함께 둔다. 복제 시각 없는 PBF는 거부하며 다운로드 시각을 자료 시각으로 대신 쓰지 않는다.
+- 전송은 `.download.part/` 아래 `.part` 파일에 쓰고 검증 뒤 폴더 이름 변경으로 게시한다. 실패 시 이번 실행의 임시 폴더만 지우고 기존 세대는 보존한다. 같은 원본은 같은 세대를 재사용하며, 기존 세대가 손상돼 있으면 덮어쓰지 않고 거부한다.
+- 성공 후 현재 세대와 가장 최근 이전 세대들을 설정 개수만큼 남긴다. 알려진 메타데이터와 이름이 맞는 캐시 세대만 정리한다. 보관 정리 실패는 별도 경고로 출력한다.
+- 동시 실행은 `.fetch.lock`으로 거부한다. 강제 종료 후 잠금 또는 `.download.part`가 남으면 자동 삭제하지 않는다. 다른 다운로드 프로세스가 없는지 확인한 뒤 해당 임시 파일을 정리한다.
+- MD5는 제공 체크섬과의 전송 무결성 대조이며, SHA-256은 원본 세대 식별이다. 기존 `--extract-pbf`의 `integrity="unverified"` 표기는 그대로다. 원본 세대의 검증 기록을 추출·배포 자료에 연결하는 것은 후속 단계다.
+
+실제 전국 원본 다운로드·변환·성능 측정(A-2), 갱신(A-3), 화면 출처 표시(A-4)는 별도 검증 대상이다. 계획서 체크는 자동 시험과 사용자 확인 후에만 갱신한다.
+
 ## 상태: 가상 교육 코스 선택됨 (2026-11-06)
 
 Codex가 제안하고 사용자가 전달한 선택안에 따라 아래 통로를 **가상 교육 코스**로 쓴다.
