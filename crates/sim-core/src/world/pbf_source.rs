@@ -71,6 +71,7 @@ struct Reply {
 pub fn fetch(settings: &FetchSettings) -> Result<FetchResult, String> {
     let agent: ureq::Agent = ureq::Agent::config_builder()
         .timeout_global(Some(settings.timeout))
+        .timeout_per_read(Some(Duration::from_secs(60)))
         .build()
         .into();
     fetch_with(settings, |url| http_get(&agent, url))
@@ -82,6 +83,7 @@ fn http_get(agent: &ureq::Agent, url: &str) -> Result<Reply, String> {
         .get(url)
         .header("User-Agent", USER_AGENT)
         .header("Accept-Encoding", "identity")
+        .header("Connection", "close")
         .call()
         .map_err(|error| format!("PBF HTTP request failed: {error}"))?;
     if response.status().as_u16() != 200 {
@@ -385,6 +387,7 @@ mod tests {
             let request = worker.join().unwrap();
             assert!(request.contains(&format!("user-agent: {USER_AGENT}")));
             assert!(request.contains("accept-encoding: identity"));
+            assert!(request.contains("connection: close"));
             match expected {
                 "ok" | "short" => {
                     let cache = Cache::new();
