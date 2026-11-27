@@ -10,6 +10,7 @@ pub mod course_files;
 pub mod elevation;
 pub mod elevation_tiles;
 pub mod junction;
+pub mod korea_audit;
 pub mod korea_data;
 pub mod map;
 pub mod map_fetch;

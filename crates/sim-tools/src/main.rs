@@ -42,6 +42,21 @@ fn main() -> ExitCode {
             .position(|argument| argument == flag)
             .and_then(|index| args.get(index + 1))
     };
+    if args.iter().any(|argument| argument == "--audit-korea-data") {
+        return match (
+            value_after("--audit-korea-data"),
+            value_after("--pbf"),
+            value_after("--bbox"),
+        ) {
+            (Some(data), Some(pbf), Some(bbox)) => audit_korea_data_command(data, pbf, bbox),
+            _ => {
+                eprintln!(
+                    "--audit-korea-data needs <folder> --pbf <file> --bbox south,west,north,east"
+                );
+                ExitCode::FAILURE
+            }
+        };
+    }
     if args.iter().any(|argument| argument == "--fetch-map") {
         let offline = args.iter().any(|argument| argument == "--offline");
         return match value_after("--fetch-map") {
@@ -138,6 +153,30 @@ fn main() -> ExitCode {
     }
     eprintln!("{USAGE}");
     ExitCode::FAILURE
+}
+
+/// 전국 팩의 원본 일치·표본 도로 태그·건물 윤곽을 감사하고 JSON 결과를 출력한다.
+fn audit_korea_data_command(directory: &str, pbf: &str, bbox: &str) -> ExitCode {
+    let result = Bbox::parse(bbox).and_then(|bbox| {
+        sim_core::world::korea_audit::audit_file(Path::new(pbf), Path::new(directory), &bbox)
+    });
+    match result {
+        Ok(report) => {
+            println!(
+                "{}",
+                serde_json::to_string_pretty(&report).expect("audit report serializes")
+            );
+            if report.problem_count == 0 {
+                ExitCode::SUCCESS
+            } else {
+                ExitCode::FAILURE
+            }
+        }
+        Err(error) => {
+            eprintln!("korea data audit failed: {error}");
+            ExitCode::FAILURE
+        }
+    }
 }
 
 /// 전국 원본 받기 옵션만 엄격히 읽고 잘못된 입력은 네트워크 요청 전에 거부한다.
@@ -276,6 +315,7 @@ fn build_course(name: &str) -> Result<CourseDef, String> {
 
 /// 명령을 주지 않았을 때 출력하는 사용법.
 const USAGE: &str = "usage: sim-tools --fetch-map <south,west,north,east> [--offline]
+       sim-tools --audit-korea-data <folder> --pbf <pbf> --bbox <south,west,north,east>
        sim-tools --fetch-korea-pbf [--out <folder>] [--keep-generations <count>]
        sim-tools --extract-pbf <pbf> --bbox <south,west,north,east> [--margin <m>]
        sim-tools --audit-extract <generation folder> --pbf <pbf>
