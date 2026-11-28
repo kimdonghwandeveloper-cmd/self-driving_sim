@@ -741,6 +741,12 @@ fn compare_overpass_command(old: &str, dir: &str, pbf: &str, points: Option<&Str
             for (label, count) in report.counts() {
                 println!("{label}: {count}");
             }
+            if let Some((overpass, extracted)) = report.route_success {
+                println!(
+                    "route plans succeeded: overpass={overpass}, extract={extracted}; route summaries equal={}",
+                    report.route_summaries_equal.unwrap_or(false)
+                );
+            }
             for difference in &report.differences {
                 println!(
                     "- [{}] {} {} {}",
