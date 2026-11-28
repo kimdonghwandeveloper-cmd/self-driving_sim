@@ -29,6 +29,23 @@ pub const BOUNDARY_ZONE_M: f32 = 3.0;
 pub const SPREAD_SUSPECT_M: f32 = 2.0;
 /// 비교할 이동 평균 창 길이(m).
 pub const SMOOTH_WINDOWS_M: [f32; 2] = [30.0, 60.0];
+/// 주행용 프로파일이 기준 중심선 높이에서 벗어날 수 있는 임시 한도(m). 시작·끝은 0이다.
+pub const MAX_HEIGHT_CHANGE_M: f32 = 3.0;
+
+/// 끝점 고정·경사 상한·높이 변경 한도를 동시에 만족하는지의 판정.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Feasibility {
+    /// 기준 높이 이름(원본 격자 중심선 또는 현재 방식 중심선).
+    pub base: String,
+    /// 기준 높이의 전체 평균 경사.
+    pub mean_grade: f32,
+    /// 공식으로 계산한 필요한 최소 높이 변경(m). 평균 경사가 상한을 넘으면 `None`(어떤 변경으로도 불가능).
+    pub min_change_m: Option<f32>,
+    /// 한도 [`MAX_HEIGHT_CHANGE_M`] 안에서 구성한 프로파일이 세 조건을 모두 지키면 `true`.
+    pub within_limit: bool,
+    /// 구성한 프로파일의 (최대 |경사|, 최대 높이 변경 m). 구성하지 못하면 `None`.
+    pub witness: Option<(f32, f32)>,
+}
 
 /// 경로 중심선 위 표본 한 점.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -98,6 +115,8 @@ pub struct RouteGradeReport {
     pub variants: Vec<VariantStats>,
     /// 원인 구분용 진단값.
     pub diagnostics: Diagnostics,
+    /// 기준 높이별 끝점 고정·경사 상한·높이 변경 한도 판정.
+    pub feasibility: Vec<Feasibility>,
     /// 표본별 값(CSV 출력용). 열 이름은 [`CSV_HEADER`].
     pub rows: Vec<Vec<f32>>,
 }
@@ -250,6 +269,106 @@ pub fn variant_stats(
     }
 }
 
+/// 끝점을 고정하고 이웃 표본 사이 경사를 `limit` 이하로 두려면 기준 높이 `h`에서 최소 몇 m를 바꿔야 하는지
+/// 공식으로 계산한다. 모든 쌍 (i, j)에서 넘는 양 v = |hⱼ − hᵢ| − limit·(sⱼ − sᵢ)을 구해, 두 점이 모두 안쪽이면 v/2,
+/// 한쪽이 끝점이면 v(끝점은 움직일 수 없음)를 필요량으로 보고 최대값을 돌려준다. 양 끝 쌍의 v가 0보다 크면
+/// (평균 경사 > 상한) 어떤 변경으로도 불가능하므로 `None`이다. O(n²)이다.
+pub fn min_height_change(s: &[f32], h: &[f32], limit: f32) -> Option<f32> {
+    let n = h.len();
+    if n < 2 {
+        return Some(0.0);
+    }
+    let mut need = 0.0_f64;
+    for i in 0..n {
+        for j in i + 1..n {
+            let over = f64::from((h[j] - h[i]).abs()) - f64::from(limit) * f64::from(s[j] - s[i]);
+            let (first, last) = (i == 0, j == n - 1);
+            if first && last {
+                if over > 1e-6 {
+                    return None;
+                }
+                continue;
+            }
+            let required = if first || last { over } else { over / 2.0 };
+            need = need.max(required);
+        }
+    }
+    Some(need as f32)
+}
+
+/// 공식과 독립적으로, 끝점 고정·이웃 표본 경사 `limit` 이하·기준 높이 대비 변경 `max_change_m` 이하를 모두 지키는
+/// 프로파일을 실제로 만든다. 각 점의 허용 범위를 앞뒤 두 방향으로 경사 상한만큼씩 좁혀(위·아래 포락선) 비는 점이
+/// 있으면 불가능(`None`)이고, 아니면 두 포락선의 가운데를 돌려준다. 두 포락선은 각각 경사 상한을 지키므로
+/// 가운데도 지킨다.
+pub fn fit_capped_profile(s: &[f32], h: &[f32], limit: f32, max_change_m: f32) -> Option<Vec<f32>> {
+    let n = h.len();
+    let band = |i: usize| {
+        if i == 0 || i + 1 == n {
+            0.0
+        } else {
+            f64::from(max_change_m)
+        }
+    };
+    let limit = f64::from(limit);
+    let mut upper: Vec<f64> = (0..n).map(|i| f64::from(h[i]) + band(i)).collect();
+    let mut lower: Vec<f64> = (0..n).map(|i| f64::from(h[i]) - band(i)).collect();
+    for i in 1..n {
+        let rise = limit * f64::from(s[i] - s[i - 1]);
+        upper[i] = upper[i].min(upper[i - 1] + rise);
+        lower[i] = lower[i].max(lower[i - 1] - rise);
+    }
+    for i in (0..n.saturating_sub(1)).rev() {
+        let rise = limit * f64::from(s[i + 1] - s[i]);
+        upper[i] = upper[i].min(upper[i + 1] + rise);
+        lower[i] = lower[i].max(lower[i + 1] - rise);
+    }
+    if (0..n).any(|i| lower[i] > upper[i] + 1e-9) {
+        return None;
+    }
+    Some(
+        (0..n)
+            .map(|i| ((upper[i] + lower[i]) / 2.0) as f32)
+            .collect(),
+    )
+}
+
+/// 프로파일 `p`의 (최대 이웃 경사, 기준 `h` 대비 최대 변경, 끝점 변경 최대)를 직접 계산한다(구성 결과 검사용).
+pub fn check_profile(s: &[f32], h: &[f32], p: &[f32]) -> (f32, f32, f32) {
+    let grade = (1..p.len())
+        .map(|i| (p[i] - p[i - 1]).abs() / (s[i] - s[i - 1]).max(1e-6))
+        .fold(0.0, f32::max);
+    let change = p
+        .iter()
+        .zip(h)
+        .map(|(a, b)| (a - b).abs())
+        .fold(0.0, f32::max);
+    let ends = match (p.first().zip(h.first()), p.last().zip(h.last())) {
+        (Some((a, b)), Some((c, d))) => (a - b).abs().max((c - d).abs()),
+        _ => 0.0,
+    };
+    (grade, change, ends)
+}
+
+/// 기준 높이 `h` 하나에 대한 판정을 공식과 구성 두 방법으로 만든다.
+pub fn feasibility(base: &str, samples: &[PathSample], h: &[f32]) -> Feasibility {
+    let s: Vec<f32> = samples.iter().map(|x| x.s_m).collect();
+    let length = s.last().copied().unwrap_or(0.0);
+    let witness = fit_capped_profile(&s, h, GRADE_LIMIT, MAX_HEIGHT_CHANGE_M);
+    let checked = witness.as_ref().map(|p| check_profile(&s, h, p));
+    Feasibility {
+        base: base.to_owned(),
+        mean_grade: match (h.first(), h.last()) {
+            (Some(a), Some(b)) if length > 0.0 => (b - a) / length,
+            _ => 0.0,
+        },
+        min_change_m: min_height_change(&s, h, GRADE_LIMIT),
+        within_limit: checked.is_some_and(|(grade, change, ends)| {
+            grade <= GRADE_LIMIT + 1e-4 && change <= MAX_HEIGHT_CHANGE_M + 1e-3 && ends <= 1e-3
+        }),
+        witness: checked.map(|(grade, change, _)| (grade, change)),
+    }
+}
+
 /// 표본이 격자 칸 경계에서 `zone_m` 안에 있는지와, 앞 표본과 다른 칸인지(경계 통과)를 계산한다.
 pub fn boundary_flags(
     elevation: &RoadElevation,
@@ -347,6 +466,10 @@ pub fn measure(
         spread_suspect_share_of_over: share_of_over(&|i| spread[i] >= SPREAD_SUSPECT_M),
     };
 
+    let feasibility = vec![
+        feasibility("원본 격자 중심선", &samples, &raw_heights),
+        feasibility("현재 방식 중심선", &samples, &heights),
+    ];
     let rows = (0..samples.len())
         .map(|i| {
             let s = samples[i];
@@ -379,6 +502,7 @@ pub fn measure(
         height_range_m,
         variants,
         diagnostics,
+        feasibility,
         rows,
     })
 }
@@ -419,6 +543,84 @@ mod tests {
                 .map(|_| (0..12).map(|col| 100.0 + rise_m * col as f32).collect())
                 .collect(),
         }
+    }
+
+    /// 재현 가능한 의사 난수 높이 열(선형 합동 생성기). 급경사 구간이 섞이도록 걸음 크기를 키운다.
+    fn rough_profile(seed: u64, n: usize, scale: f32) -> (Vec<f32>, Vec<f32>) {
+        let mut state = seed;
+        let mut height = 0.0;
+        let mut h = Vec::with_capacity(n);
+        for _ in 0..n {
+            state = state
+                .wrapping_mul(6_364_136_223_846_793_005)
+                .wrapping_add(1_442_695_040_888_963_407);
+            let unit = (state >> 40) as f32 / (1u64 << 24) as f32;
+            height += (unit - 0.45) * scale;
+            h.push(height);
+        }
+        ((0..n).map(|i| i as f32).collect(), h)
+    }
+
+    /// 공식의 최소 변경량과 포락선 구성이 서로 맞는다: 조금 크면 구성되고 세 조건을 지키며, 조금 작으면 구성되지 않는다.
+    #[test]
+    fn min_change_formula_matches_envelope_construction() {
+        for seed in 1..=20 {
+            let (s, h) = rough_profile(seed, 200, 0.6);
+            let Some(need) = min_height_change(&s, &h, GRADE_LIMIT) else {
+                assert!(fit_capped_profile(&s, &h, GRADE_LIMIT, 1e6).is_none());
+                continue;
+            };
+            let profile = fit_capped_profile(&s, &h, GRADE_LIMIT, need + 0.01)
+                .unwrap_or_else(|| panic!("seed {seed}: need {need} m should be enough"));
+            let (grade, change, ends) = check_profile(&s, &h, &profile);
+            assert!(grade <= GRADE_LIMIT + 1e-4, "seed {seed}: grade {grade}");
+            assert!(
+                change <= need + 0.011,
+                "seed {seed}: change {change} > {need}"
+            );
+            assert!(ends <= 1e-4, "seed {seed}: ends moved {ends}");
+            if need > 0.02 {
+                assert!(
+                    fit_capped_profile(&s, &h, GRADE_LIMIT, need - 0.01).is_none(),
+                    "seed {seed}: {need} m should be the minimum"
+                );
+            }
+        }
+    }
+
+    /// 평균 경사가 상한을 넘으면 공식·구성 모두 불가능, 상한 안의 직선은 변경 0이다.
+    #[test]
+    fn mean_grade_over_limit_is_infeasible_and_gentle_line_needs_nothing() {
+        let s: Vec<f32> = (0..101).map(|i| i as f32).collect();
+        let steep: Vec<f32> = s.iter().map(|x| x * 0.16).collect();
+        assert_eq!(min_height_change(&s, &steep, GRADE_LIMIT), None);
+        assert!(fit_capped_profile(&s, &steep, GRADE_LIMIT, 1e6).is_none());
+        let gentle: Vec<f32> = s.iter().map(|x| x * 0.10).collect();
+        assert_eq!(min_height_change(&s, &gentle, GRADE_LIMIT), Some(0.0));
+        let fitted = fit_capped_profile(&s, &gentle, GRADE_LIMIT, 0.0).unwrap();
+        assert!(check_profile(&s, &gentle, &fitted).1 < 1e-4);
+    }
+
+    /// 짧은 급경사 둔덕: 평균은 0이지만 끝점을 고정하면 둔덕 높이에 따른 변경이 필요하다(손 계산 값과 비교).
+    #[test]
+    fn bump_needs_half_of_excess_rise() {
+        // 0~10 m 평지, 10~20 m 40% 오르막(+4 m), 20~100 m 평지(높이 4), 100~110 m 40% 내리막, 이후 평지.
+        let s: Vec<f32> = (0..=130).map(|i| i as f32).collect();
+        let h: Vec<f32> = s
+            .iter()
+            .map(|&x| match x {
+                x if x < 10.0 => 0.0,
+                x if x < 20.0 => (x - 10.0) * 0.4,
+                x if x < 100.0 => 4.0,
+                x if x < 110.0 => 4.0 - (x - 100.0) * 0.4,
+                _ => 0.0,
+            })
+            .collect();
+        // 오르막 10 m 안에서 4 m − 0.15 × 10 m = 2.5 m가 넘친다. 두 점 모두 안쪽이므로 절반 1.25 m.
+        let need = min_height_change(&s, &h, GRADE_LIMIT).unwrap();
+        assert!((need - 1.25).abs() < 1e-3, "need {need}");
+        assert!(fit_capped_profile(&s, &h, GRADE_LIMIT, 1.26).is_some());
+        assert!(fit_capped_profile(&s, &h, GRADE_LIMIT, 1.24).is_none());
     }
 
     #[test]
