@@ -16,6 +16,8 @@
 //!   바꾸고 개수·크기·시간을 출력한다(PLAN 4-11, 네트워크 없음). `--clip`은 시험 자료용으로 범위만 넣는다.
 //! - `--osm-anchors <위도,경도;...> [--radius <m>]`: 전국 지도 자료에서 확인 좌표 주변 도로의 OSM way·node ID,
 //!   인접 노드 쌍, 거리, 허용 도로 묶음 번호를 출력한다(PLAN 4-11a 보정 조사표 2절, 파일을 쓰지 않음).
+//! - `--measure-grade <경로 TOML>... [--cache <고도 캐시>] [--csv-dir <폴더>]`: 저장 경로의 주행 경사를 현재 방식·평활화·
+//!   횡방향 중앙값 조합으로 측정해 최대·상위 1%·상한 초과 비율과 원인 진단을 출력한다(경사 보정 1단계, 네트워크 없음).
 //!
 //! 상대 경로(`cache/`, `config/`, `data/`)는 실행한 폴더 기준이므로 저장소 최상위에서 실행한다.
 
@@ -42,6 +44,9 @@ fn main() -> ExitCode {
             .position(|argument| argument == flag)
             .and_then(|index| args.get(index + 1))
     };
+    if args.iter().any(|argument| argument == "--measure-grade") {
+        return measure_grade_command(&args[1..]);
+    }
     if args.iter().any(|argument| argument == "--audit-korea-data") {
         return match (
             value_after("--audit-korea-data"),
@@ -324,7 +329,115 @@ const USAGE: &str = "usage: sim-tools --fetch-map <south,west,north,east> [--off
        sim-tools --korea-region <lat,lon>
        sim-tools --osm-anchors <lat,lon[;lat,lon...]> [--radius <m>]
        sim-tools --validate-map <course toml>
-       sim-tools --check-result <scenario result json>";
+       sim-tools --check-result <scenario result json>
+       sim-tools --measure-grade <route toml>... [--cache <elevation cache>] [--csv-dir <folder>]";
+
+/// 저장 경로들의 주행 경사를 방식별로 측정해 표로 출력한다. 고도 타일은 캐시만 쓰고 네트워크로 받지 않는다.
+/// `--csv-dir`를 주면 경로마다 표본별 값을 `<경로 이름>.grade.csv`로 쓴다.
+fn measure_grade_command(args: &[String]) -> ExitCode {
+    use sim_core::world::grade_profile::{
+        self, BOUNDARY_ZONE_M, CSV_HEADER, GRADE_LIMIT, SPREAD_SUSPECT_M,
+    };
+    let mut routes = Vec::new();
+    let mut cache = PathBuf::from(sim_core::world::elevation_tiles::CACHE_DIR);
+    let mut csv_dir = None;
+    let mut rest = args.iter();
+    while let Some(argument) = rest.next() {
+        match argument.as_str() {
+            "--measure-grade" => {}
+            "--cache" => cache = rest.next().map(PathBuf::from).unwrap_or(cache),
+            "--csv-dir" => csv_dir = rest.next().map(PathBuf::from),
+            other => routes.push(PathBuf::from(other)),
+        }
+    }
+    if routes.is_empty() {
+        eprintln!("--measure-grade needs at least one route toml");
+        return ExitCode::FAILURE;
+    }
+    let percent = |g: f32| format!("{:.1}%", g * 100.0);
+    let share = |v: Option<f32>| v.map_or("-".to_owned(), |v| format!("{:.0}%", v * 100.0));
+    let mut failed = false;
+    for route in &routes {
+        println!("== {}", route.display());
+        let report = match grade_profile::measure_route_file(route, &cache, |name| {
+            Err(format!("{name}: elevation tile is not cached (offline)"))
+        }) {
+            Ok(report) => report,
+            Err(error) => {
+                println!("   측정 실패: {error}");
+                failed = true;
+                continue;
+            }
+        };
+        println!(
+            "   길이 {:.0} m, 폭 {:.1} m, 중심선 높이 {:.1}~{:.1} m",
+            report.length_m, report.width_m, report.height_range_m.0, report.height_range_m.1
+        );
+        println!(
+            "   {:<24} {:>8} {:>9} {:>8} {:>10} {:>9} {:>9} {:>9}",
+            "방식",
+            "최대",
+            "위치(m)",
+            "상위1%",
+            format!(">{}", percent(GRADE_LIMIT)),
+            "평균",
+            "시작Δ(m)",
+            "끝Δ(m)"
+        );
+        for v in &report.variants {
+            println!(
+                "   {:<24} {:>8} {:>9.0} {:>8} {:>10} {:>9} {:>9.2} {:>9.2}",
+                v.name,
+                percent(v.max_abs),
+                v.max_at_s_m,
+                percent(v.p99_abs),
+                format!("{:.1}%", v.over_limit_ratio * 100.0),
+                percent(v.mean_grade),
+                v.start_shift_m,
+                v.end_shift_m
+            );
+        }
+        let d = &report.diagnostics;
+        println!(
+            "   칸 경계 ±{BOUNDARY_ZONE_M:.0} m: 경로의 {:.0}%, 현재 방식 상한 초과 중 {}; 경계 통과 {}회, 경계 앞뒤 경사 변화 최대 {} 평균 {}",
+            d.boundary_share * 100.0,
+            share(d.boundary_share_of_over),
+            d.boundary_crossings,
+            percent(d.boundary_jump_max),
+            percent(d.boundary_jump_mean)
+        );
+        println!(
+            "   도로 폭 방향 높이 차: 중앙값 {:.2} m, 상위1% {:.2} m, 최대 {:.2} m; 현재 방식 상한 초과 중 {SPREAD_SUSPECT_M:.0} m 이상 {}",
+            d.spread_p50_m,
+            d.spread_p99_m,
+            d.spread_max_m,
+            share(d.spread_suspect_share_of_over)
+        );
+        if let Some(dir) = &csv_dir {
+            let name = route
+                .file_stem()
+                .map_or("route".into(), |s| s.to_string_lossy());
+            let path = dir.join(format!("{name}.grade.csv"));
+            let mut text = format!("{CSV_HEADER}\n");
+            for row in &report.rows {
+                let cells: Vec<String> = row.iter().map(|v| format!("{v:.4}")).collect();
+                text.push_str(&cells.join(","));
+                text.push('\n');
+            }
+            if let Err(error) =
+                std::fs::create_dir_all(dir).and_then(|()| std::fs::write(&path, text))
+            {
+                println!("   CSV 쓰기 실패 {}: {error}", path.display());
+                failed = true;
+            }
+        }
+    }
+    if failed {
+        ExitCode::FAILURE
+    } else {
+        ExitCode::SUCCESS
+    }
+}
 
 /// `--osm-anchors` 기본 조사 반경(m). 보정 접속점 허용 오차 상한(20 m)보다 넓게 본다.
 const DEFAULT_ANCHOR_RADIUS_M: f64 = 30.0;

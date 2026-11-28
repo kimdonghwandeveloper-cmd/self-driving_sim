@@ -154,6 +154,16 @@ impl RouteDriveEvaluator {
             .transpose()
     }
 
+    /// 코스 가이드 중심선을 돌려준다(경사 측정용).
+    pub fn guide(&self) -> &[Vec2] {
+        &self.guide
+    }
+
+    /// 고도를 적용할 지상 경로의 지역 원점을 돌려준다. 고도 미요청·지상 아님이면 `None`.
+    pub fn elevation_origin(&self) -> Option<super::map::LatLon> {
+        self.elevation_origin
+    }
+
     /// 저장 경로에서 고도 적용이 요청되었는지 보고한다.
     pub fn elevation_requested(&self) -> bool {
         self.elevation_requested

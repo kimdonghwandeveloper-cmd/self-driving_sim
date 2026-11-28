@@ -6,7 +6,7 @@ use serde::{Deserialize, Serialize};
 
 use super::map::{LatLon, project};
 
-#[derive(Deserialize, Serialize)]
+#[derive(Clone, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct ElevationFile {
     pub origin: [f64; 2],
@@ -45,6 +45,12 @@ impl RoadElevation {
 
     /// 원본 표고 표본을 검증하고 주행용 격자를 구성한다.
     pub(crate) fn from_grid(file: ElevationFile) -> Result<Self, String> {
+        Self::from_grid_with(file, true)
+    }
+
+    /// 원본 표고 표본을 검증하고, `smooth`이면 주행용 3×3 가중 평활화를 적용해 격자를 구성한다.
+    /// 평활화를 끈 격자는 경사 측정(`grade_profile`)에서 원본 표고와 비교할 때만 쓴다.
+    pub(crate) fn from_grid_with(file: ElevationFile, smooth: bool) -> Result<Self, String> {
         let [lat, lon] = file.origin;
         let [north, west] = file.north_west;
         let width = file.samples_m.first().map_or(0, Vec::len);
@@ -81,7 +87,7 @@ impl RoadElevation {
         let mut samples = source.clone();
         let last_row = source.len() - 1;
         let last_col = width - 1;
-        for (row_index, row) in samples.iter_mut().enumerate() {
+        for (row_index, row) in samples.iter_mut().enumerate().filter(|_| smooth) {
             for (col_index, height) in row.iter_mut().enumerate() {
                 let north = row_index.saturating_sub(1);
                 let south = (row_index + 1).min(last_row);
@@ -120,6 +126,11 @@ impl RoadElevation {
         let south =
             self.samples[r + 1][c] * (1.0 - fraction) + self.samples[r + 1][c + 1] * fraction;
         north + (south - north) * (row - r as f32) - self.datum
+    }
+
+    /// 지역 좌표를 격자 칸 좌표(열, 행; 소수부는 칸 안 위치)로 바꾼다. 경사 측정에서 칸 경계를 찾을 때 쓴다.
+    pub fn cell_coords(&self, point: Vec2) -> Vec2 {
+        (point - self.north_west) / self.spacing
     }
 
     /// 주어진 방향의 높이 변화량을 6 m 구간에서 계산해 차량 경사로 사용한다.
