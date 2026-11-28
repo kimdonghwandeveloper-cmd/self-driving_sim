@@ -1,7 +1,9 @@
-//! 창 없는 개발 명령(GD-5에서 Bevy 실행 파일로부터 옮김). 네트워크는 `--fetch-map`만 쓴다.
+//! 창 없는 개발 명령(GD-5에서 Bevy 실행 파일로부터 옮김). 네트워크는 명시적인 받기 명령만 쓴다.
 //!
 //! - `--fetch-map <남,서,북,동>`: Overpass에서 지도 그래프를 받아 `cache/maps/`에 저장하고 끝낸다
 //!   (Phase 4-4 개발용). `--offline`을 함께 주면 네트워크를 쓰지 않고 캐시만 확인한다.
+//! - `--fetch-korea-pbf [--out <폴더>] [--keep-generations <수>]`: 공식 전국 PBF와 제공 MD5를 받아
+//!   전송 크기·체크섬·PBF 파싱을 검증한 뒤 `cache/pbf/`에 원본 세대로 보관한다. 자동 갱신은 하지 않는다.
 //! - `--extract-pbf <PBF 파일> --bbox <남,서,북,동> [--margin <m>]`: 로컬 Geofabrik PBF에서 지역 도로를
 //!   추출해 `cache/extracts/`에 새 세대로 저장하고, 단계별 시간·최대 메모리를 출력한다(Phase 4-5G, 네트워크 없음).
 //! - `--audit-extract <세대 폴더> --pbf <PBF 파일>`: 세대 폴더를 원본 PBF와 보존 규칙으로 전수 대조한다.
@@ -32,11 +34,29 @@ use sim_core::world::{
 /// 명령줄 인자를 읽어 개발 명령 하나를 실행한다. 명령이 없거나 인자가 모자라면 사용법을 출력하고 오류 종료한다.
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().collect();
+    if args.iter().any(|argument| argument == "--fetch-korea-pbf") {
+        return fetch_korea_pbf_command(&args[1..]);
+    }
     let value_after = |flag: &str| {
         args.iter()
             .position(|argument| argument == flag)
             .and_then(|index| args.get(index + 1))
     };
+    if args.iter().any(|argument| argument == "--audit-korea-data") {
+        return match (
+            value_after("--audit-korea-data"),
+            value_after("--pbf"),
+            value_after("--bbox"),
+        ) {
+            (Some(data), Some(pbf), Some(bbox)) => audit_korea_data_command(data, pbf, bbox),
+            _ => {
+                eprintln!(
+                    "--audit-korea-data needs <folder> --pbf <file> --bbox south,west,north,east"
+                );
+                ExitCode::FAILURE
+            }
+        };
+    }
     if args.iter().any(|argument| argument == "--fetch-map") {
         let offline = args.iter().any(|argument| argument == "--offline");
         return match value_after("--fetch-map") {
@@ -135,6 +155,92 @@ fn main() -> ExitCode {
     ExitCode::FAILURE
 }
 
+/// 전국 팩의 원본 일치·표본 도로 태그·건물 윤곽을 감사하고 JSON 결과를 출력한다.
+fn audit_korea_data_command(directory: &str, pbf: &str, bbox: &str) -> ExitCode {
+    let result = Bbox::parse(bbox).and_then(|bbox| {
+        sim_core::world::korea_audit::audit_file(Path::new(pbf), Path::new(directory), &bbox)
+    });
+    match result {
+        Ok(report) => {
+            println!(
+                "{}",
+                serde_json::to_string_pretty(&report).expect("audit report serializes")
+            );
+            if report.problem_count == 0 {
+                ExitCode::SUCCESS
+            } else {
+                ExitCode::FAILURE
+            }
+        }
+        Err(error) => {
+            eprintln!("korea data audit failed: {error}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+/// 전국 원본 받기 옵션만 엄격히 읽고 잘못된 입력은 네트워크 요청 전에 거부한다.
+fn pbf_fetch_settings(
+    args: &[String],
+) -> Result<sim_core::world::pbf_source::FetchSettings, String> {
+    use sim_core::world::pbf_source::FetchSettings;
+    let mut settings = FetchSettings::default();
+    let mut out_seen = false;
+    let mut keep_seen = false;
+    let mut command_seen = false;
+    let mut args = args.iter();
+    while let Some(argument) = args.next() {
+        match argument.as_str() {
+            "--fetch-korea-pbf" if !command_seen => command_seen = true,
+            "--out" if !out_seen => {
+                let path = args
+                    .next()
+                    .filter(|path| !path.is_empty() && !path.starts_with("--"))
+                    .ok_or("--out needs a folder")?;
+                settings.out = path.into();
+                out_seen = true;
+            }
+            "--keep-generations" if !keep_seen => {
+                settings.keep_generations = args
+                    .next()
+                    .and_then(|text| text.parse::<usize>().ok())
+                    .filter(|count| *count > 0)
+                    .ok_or("--keep-generations needs a positive integer")?;
+                keep_seen = true;
+            }
+            _ => return Err(format!("unknown or duplicate PBF fetch option: {argument}")),
+        }
+    }
+    if !command_seen {
+        return Err("--fetch-korea-pbf is required".into());
+    }
+    Ok(settings)
+}
+
+/// 사용자가 명시한 전국 원본 받기를 실행하고 검증된 세대와 보관 경고를 출력한다.
+fn fetch_korea_pbf_command(args: &[String]) -> ExitCode {
+    let result =
+        pbf_fetch_settings(args).and_then(|settings| sim_core::world::pbf_source::fetch(&settings));
+    match result {
+        Ok(result) => {
+            println!("검증한 Geofabrik 원본: {}", result.generation.display());
+            println!(
+                "자료 시각(Unix 초): {}, 크기: {} bytes",
+                result.meta.replication_timestamp, result.meta.bytes
+            );
+            println!("MD5: {}\nSHA-256: {}", result.meta.md5, result.meta.sha256);
+            for warning in result.warnings {
+                eprintln!("보관 경고: {warning}");
+            }
+            ExitCode::SUCCESS
+        }
+        Err(error) => {
+            eprintln!("전국 원본 받기 실패: {error}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
 /// OSM 지도·저장 경로의 코스 형상 유효성을 오프라인으로 검증하고 요약을 출력한다.
 fn validate_map_command(file: &str) -> ExitCode {
     let path = Path::new(file);
@@ -209,6 +315,8 @@ fn build_course(name: &str) -> Result<CourseDef, String> {
 
 /// 명령을 주지 않았을 때 출력하는 사용법.
 const USAGE: &str = "usage: sim-tools --fetch-map <south,west,north,east> [--offline]
+       sim-tools --audit-korea-data <folder> --pbf <pbf> --bbox <south,west,north,east>
+       sim-tools --fetch-korea-pbf [--out <folder>] [--keep-generations <count>]
        sim-tools --extract-pbf <pbf> --bbox <south,west,north,east> [--margin <m>]
        sim-tools --audit-extract <generation folder> --pbf <pbf>
        sim-tools --compare-overpass <overpass graph> --extract <folder> --pbf <pbf> [--pick-points <lat,lon;...>]
@@ -633,6 +741,12 @@ fn compare_overpass_command(old: &str, dir: &str, pbf: &str, points: Option<&Str
             for (label, count) in report.counts() {
                 println!("{label}: {count}");
             }
+            if let Some((overpass, extracted)) = report.route_success {
+                println!(
+                    "route plans succeeded: overpass={overpass}, extract={extracted}; route summaries equal={}",
+                    report.route_summaries_equal.unwrap_or(false)
+                );
+            }
             for difference in &report.differences {
                 println!(
                     "- [{}] {} {} {}",
@@ -654,6 +768,43 @@ fn compare_overpass_command(old: &str, dir: &str, pbf: &str, points: Option<&Str
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// 잘못된 받기 옵션은 다운로드 전에 거부하고 기본값·보관 개수를 읽는다.
+    #[test]
+    fn pbf_fetch_options_are_checked_before_network() {
+        let parse = |words: &[&str]| {
+            pbf_fetch_settings(
+                &words
+                    .iter()
+                    .map(|word| (*word).to_owned())
+                    .collect::<Vec<_>>(),
+            )
+        };
+        let default = parse(&["--fetch-korea-pbf"]).unwrap();
+        assert_eq!(default.out, PathBuf::from("cache/pbf"));
+        assert_eq!(default.keep_generations, 2);
+        let custom = parse(&[
+            "--fetch-korea-pbf",
+            "--out",
+            "cache/custom",
+            "--keep-generations",
+            "3",
+        ])
+        .unwrap();
+        assert_eq!(custom.out, PathBuf::from("cache/custom"));
+        assert_eq!(custom.keep_generations, 3);
+        for words in [
+            vec!["--fetch-korea-pbf", "--out"],
+            vec!["--fetch-korea-pbf", "--out", "--keep-generations", "2"],
+            vec!["--fetch-korea-pbf", "--keep-generations", "0"],
+            vec!["--fetch-korea-pbf", "--keep-generations", "-1"],
+            vec!["--fetch-korea-pbf", "--fetch-map", "1,2,3,4"],
+            vec!["--fetch-korea-pbf", "--out", "one", "--out", "two"],
+            vec!["--fetch-korea-pbf", "--fetch-korea-pbf"],
+        ] {
+            assert!(parse(&words).is_err(), "{words:?}");
+        }
+    }
 
     /// 점 목록 인자: 세미콜론으로 나눈 위도·경도 쌍, 잘못된 값은 오류.
     #[test]

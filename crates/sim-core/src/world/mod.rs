@@ -10,6 +10,7 @@ pub mod course_files;
 pub mod elevation;
 pub mod elevation_tiles;
 pub mod junction;
+pub mod korea_audit;
 pub mod korea_data;
 pub mod map;
 pub mod map_fetch;
@@ -21,6 +22,7 @@ pub mod pbf_compare;
 pub mod pbf_extract;
 #[cfg(test)]
 pub(crate) mod pbf_fixture;
+pub mod pbf_source;
 pub mod places;
 pub mod road_blocks;
 pub mod road_geom;
