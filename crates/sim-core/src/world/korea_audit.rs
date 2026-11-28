@@ -88,7 +88,7 @@ fn audit<R: Read + Send>(
     let buildings: BTreeMap<_, _> = region
         .places
         .iter()
-        .filter(|place| place.tags.contains_key("building"))
+        .filter(|place| place.id.starts_with("way/") && place.tags.contains_key("building"))
         .map(|place| (place.id.clone(), place))
         .collect();
     let mut nodes: Vec<(i64, Point)> = Vec::new();
@@ -349,6 +349,7 @@ mod tests {
     fn fixture(dense: bool) -> Fixture {
         Fixture {
             dense,
+            node_tags: vec![(8, vec![("building", "yes"), ("name", "점 건물")])],
             nodes: vec![
                 (1, -100.0, 0.0, None),
                 (2, 100.0, 0.0, None),
