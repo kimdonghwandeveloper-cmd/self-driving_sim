@@ -28,6 +28,20 @@ cargo.exe run --locked -p sim-tools -- --fetch-korea-pbf --out cache/pbf --keep-
 - `cargo.exe build --locked -p sim-godot`, Godot 4.7.2 headless import(`--frame-delay 1000`), `smoke_test.gd`, `drive_replay_test.gd` 통과. 기존 주행 재생 7개 표본이 일치했다. import에는 PDB 디버그 파일 이름 축약 경고 1건이 있었으며 종료 코드는 0이다.
 - 실제 Geofabrik 서버 다운로드, 실제 전국 PBF의 변환·감사·성능 측정, 별도 PC·사람의 화면 확인은 미수행이다. 계획서 완료 체크는 하지 않았다.
 
+## 전국 팩의 원본 대조 (PLAN-terrain-layers A-2)
+
+새 원본 변환은 기존 `data/korea/`와 다른 비어 있는 폴더에서 두 번 실행한다. 아래 감사 명령은 팩 manifest의 원본 SHA-256·바이트 수와 실제 PBF를 먼저 대조하고 두 팩의 내용 해시를 검증한다.
+
+```powershell
+sim-tools.exe --audit-korea-data <새 전국 팩 폴더> --pbf <원본 PBF> --bbox <남,서,북,동>
+```
+
+감사는 원본의 모든 노드 좌표를 모은 뒤 way를 다시 읽는다. 변환기의 선택·인코딩 함수를 정답으로 쓰지 않고, 사각형 변과 선분 교차를 별도로 판정한다. 표본 영역을 가로지르는 도로는 양 끝이 영역 밖이어도 대조한다. 도로의 ID·노드 순서·좌표·보존 태그(다리·터널·층 포함)와 단순 건물 way의 윤곽·보존 태그를 비교하며, 누락·추가·값 변경은 오류 종료한다. JSON의 `problem_count`는 전체 문제 수이고 `problems`는 최대 50건이다.
+
+이 감사는 도로·단순 건물 way의 보존 검사다. 회전 제한·이름 있는 점 장소·출입구·건물 multipolygon 관계의 완전성을 판정하는 도구는 아니다. 현재 전국 팩은 건물 관계를 지원하지 않으며 `unsupported_building_relations_nationwide`로 원본의 건물 태그 관계 수를 별도 보고한다(표본 지역 개수 아님). 감사 0건만으로 건물 관계까지 빠짐없이 지원한다고 판정하지 않는다. 원본 전체 좌표를 담는 감사 프로세스의 메모리는 변환 프로세스 측정과 구분한다.
+
+원본 다운로드는 HTTP 요청 전체 30분 외에 개별 읽기 60초 제한을 적용한다. 요청마다 `Connection: close`로 새 연결을 사용한다. Windows에서 열려 있는 `.part` 파일의 디렉터리 크기 표시가 늦게 갱신될 수 있으므로 크기 표시 하나만으로 전송 중단을 판정하지 않는다.
+
 ## 상태: 가상 교육 코스 선택됨 (2026-11-06)
 
 Codex가 제안하고 사용자가 전달한 선택안에 따라 아래 통로를 **가상 교육 코스**로 쓴다.
