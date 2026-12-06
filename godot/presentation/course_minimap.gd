@@ -1,7 +1,21 @@
 extends Control
-## 코스 형상·차량·목표를 북쪽 위로 그리는 오프라인 미니맵. 경로 계산은 하지 않는다.
+## 코스와 확정 경로를 그리는 오프라인 미니맵. 경로를 다시 탐색하지 않는다.
+
+const LOCAL_SCALE := 0.6 # 픽셀/m. 긴 경로에서도 근처 도로를 알아볼 수 있게 한다.
+const ROUTE_COLOR := Color("58c4ef")
+
+@export var heading_up := false:
+	set(value):
+		heading_up = value
+		queue_redraw()
+var overview := false
 
 var lines: Array[PackedVector2Array] = []
+var route_points := PackedVector2Array()
+var route_distances := PackedFloat32Array()
+var progress_m := 0.0
+var progress_segment := 0
+var progress_fraction := 0.0
 var bounds := Rect2(Vector2(-10, -10), Vector2(20, 20))
 var vehicle_position := Vector2.ZERO
 var heading := 0.0
@@ -12,6 +26,7 @@ var has_goal := false
 ## 마우스 입력은 상위 버튼에 맡기고 크기가 달라지면 다시 그린다.
 func _ready() -> void:
 	mouse_filter = Control.MOUSE_FILTER_IGNORE
+	clip_contents = true
 	resized.connect(queue_redraw)
 
 
@@ -43,6 +58,17 @@ func configure(data: Dictionary) -> void:
 		lines.append(line)
 	var start: Vector3 = data.get("start", {}).get("position", Vector3.ZERO)
 	vehicle_position = Vector2(start.x, start.z)
+	heading = data.get("start", {}).get("heading_rad", 0.0)
+	var route: Dictionary = data.get("route", {})
+	route_points.clear()
+	for point: Vector3 in route.get("points", PackedVector3Array()):
+		route_points.append(Vector2(point.x, point.z))
+	route_distances = route.get("distances_m", PackedFloat32Array())
+	if route_distances.size() != route_points.size():
+		route_points.clear()
+		route_distances.clear()
+	progress_m = 0.0
+	_update_progress()
 	bounds = Rect2(vehicle_position, Vector2.ZERO)
 	for line in lines:
 		for point in line:
@@ -61,34 +87,127 @@ func configure(data: Dictionary) -> void:
 func update_vehicle(position_3d: Vector3, heading_rad: float) -> void:
 	var point := Vector2(position_3d.x, position_3d.z)
 	if point != vehicle_position or heading_rad != heading:
+		var moved := point != vehicle_position
 		vehicle_position = point
 		heading = heading_rad
+		if moved:
+			_update_progress()
 		queue_redraw()
 
 
-## 코스 전체가 작은 지도 안에 들어오는 등방 배율로 좌표를 바꾼다.
-func map_point(point: Vector2) -> Vector2:
+## 차량과 가장 가까운 경로 선분에 투영한다. 같은 위치를 재방문하면 이전 진행 거리와 가까운 쪽을 택한다.
+func _update_progress() -> void:
+	var best_error := INF
+	var previous_progress := progress_m
+	progress_segment = 0
+	progress_fraction = 0.0
+	progress_m = 0.0
+	for i in range(route_points.size() - 1):
+		var start := route_points[i]
+		var delta := route_points[i + 1] - start
+		var length_squared := delta.length_squared()
+		if length_squared == 0.0:
+			continue
+		var fraction := clampf((vehicle_position - start).dot(delta) / length_squared, 0.0, 1.0)
+		var error := vehicle_position.distance_squared_to(start + delta * fraction)
+		var distance := lerpf(route_distances[i], route_distances[i + 1], fraction)
+		if is_equal_approx(error, best_error):
+			if absf(distance - previous_progress) >= absf(progress_m - previous_progress):
+				continue
+		elif error >= best_error:
+			continue
+		best_error = error
+		progress_segment = i
+		progress_fraction = fraction
+		progress_m = distance
+
+
+## 지도의 실제 표시 영역과 전체 코스에 맞는 배율을 사용한다.
+func _fit_scale() -> float:
 	var usable := (size - Vector2(24, 32)).max(Vector2.ONE)
-	var scale_m := minf(usable.x / maxf(bounds.size.x, 1.0), usable.y / maxf(bounds.size.y, 1.0))
-	return (point - bounds.get_center()) * scale_m + size * 0.5 + Vector2(0, 6)
+	return minf(usable.x / maxf(bounds.size.x, 1.0), usable.y / maxf(bounds.size.y, 1.0))
+
+
+## 긴 지정 경로 또는 진행 방향 모드에서는 차량 주변을 보여준다. 큰 지도는 전체 코스를 유지한다.
+func _follows_vehicle(fit: float) -> bool:
+	return not overview and (heading_up or (route_points.size() > 1 and fit < LOCAL_SCALE))
+
+
+## 지면 좌표를 동일한 배율과 회전으로 미니맵의 화면 좌표로 바꾼다.
+func map_point(point: Vector2) -> Vector2:
+	var fit := _fit_scale()
+	var follow := _follows_vehicle(fit)
+	return _to_screen(point, follow, fit)
+
+
+## 계산한 지도 모드와 배율을 여러 정점에 재사용한다.
+func _to_screen(point: Vector2, follow: bool, fit: float) -> Vector2:
+	var offset := point - (vehicle_position if follow else bounds.get_center())
+	if follow and heading_up:
+		offset = offset.rotated(heading)
+	return offset * (LOCAL_SCALE if follow else fit) + size * 0.5 + Vector2(0, 6)
+
+
+## 지도 밖 목표를 향하는 방향을 유지하면서 화살표를 패널 안쪽 테두리에 둔다.
+func _goal_arrow_position(target: Vector2) -> Vector2:
+	var frame := Rect2(Vector2(11, 26), (size - Vector2(22, 37)).max(Vector2.ONE))
+	var center := frame.get_center()
+	var delta := target - center
+	var extent := frame.size * 0.5
+	return center + delta / maxf(absf(delta.x) / extent.x, absf(delta.y) / extent.y)
 
 
 ## 도로 윤곽, 목표와 진행 방향 화살표를 그린다. 배경 지도 타일은 사용하지 않는다.
 func _draw() -> void:
 	draw_style_box(_background(), Rect2(Vector2.ZERO, size))
+	var fit := _fit_scale()
+	var follow := _follows_vehicle(fit)
 	for line in lines:
 		var screen := PackedVector2Array()
 		for point in line:
-			screen.append(map_point(point))
+			screen.append(_to_screen(point, follow, fit))
 		draw_polyline(screen, Color("8aa5b8"), 1.5, true)
+	_draw_route(follow, fit)
 	if has_goal:
-		draw_circle(map_point(goal), 4.0, Color("f5cf7b"))
+		var target := _to_screen(goal, follow, fit)
+		var visible_area := Rect2(Vector2(7, 22), (size - Vector2(14, 29)).max(Vector2.ONE))
+		if visible_area.has_point(target):
+			draw_circle(target, 4.0, Color("f5cf7b"))
+		else:
+			var edge := _goal_arrow_position(target)
+			_draw_arrow(edge, (target - edge).angle() + PI * 0.5, Color("f5cf7b"))
 	var point := map_point(vehicle_position).clamp(Vector2(10, 24), size - Vector2(10, 10))
+	var rotated := follow and heading_up
+	_draw_arrow(point, 0.0 if rotated else -heading, Color("72e5ce"))
+	var title := "코스 · 진행 ↑" if rotated else "코스 · 북 ↑"
+	draw_string(ThemeDB.fallback_font, Vector2(8, 15), title, HORIZONTAL_ALIGNMENT_LEFT, -1, 10, Color("adc1d0"))
+
+
+## 투영한 곳에서 경로를 나누어 지나온 선과 남은 선을 다른 색으로 그린다.
+func _draw_route(follow: bool, fit: float) -> void:
+	if route_points.size() < 2:
+		return
+	var passed := PackedVector2Array()
+	var remaining := PackedVector2Array()
+	for i in range(route_points.size()):
+		var point := _to_screen(route_points[i], follow, fit)
+		if i <= progress_segment:
+			passed.append(point)
+		else:
+			remaining.append(point)
+	var split := passed[-1].lerp(remaining[0], progress_fraction)
+	passed.append(split)
+	remaining.insert(0, split)
+	draw_polyline(passed, ROUTE_COLOR.darkened(0.55), 2.0, true)
+	draw_polyline(remaining, ROUTE_COLOR, 2.5, true)
+
+
+## 위쪽을 향하는 공통 화살표를 주어진 각도로 회전해 그린다.
+func _draw_arrow(point: Vector2, angle: float, color: Color) -> void:
 	var arrow := PackedVector2Array()
 	for vertex in [Vector2(0, -7), Vector2(5, 5), Vector2(0, 2), Vector2(-5, 5)]:
-		arrow.append(point + vertex.rotated(-heading))
-	draw_colored_polygon(arrow, Color("72e5ce"))
-	draw_string(ThemeDB.fallback_font, Vector2(8, 15), "코스 · 북 ↑", HORIZONTAL_ALIGNMENT_LEFT, -1, 10, Color("adc1d0"))
+		arrow.append(point + vertex.rotated(angle))
+	draw_colored_polygon(arrow, color)
 
 
 ## 미니맵 바탕에만 쓰는 작은 반투명 패널 스타일을 만든다.

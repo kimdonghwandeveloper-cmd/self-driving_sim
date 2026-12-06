@@ -88,6 +88,12 @@ func _ready() -> void:
 	map_title.text = "코스 지도 · 도로 / 차량 / 목표"
 	map_title.add_theme_font_size_override("font_size", 13)
 	map_column.add_child(map_title)
+	var heading_toggle := CheckButton.new()
+	heading_toggle.text = "미니맵 진행 방향 위로"
+	heading_toggle.focus_mode = Control.FOCUS_NONE
+	heading_toggle.toggled.connect(_set_minimap_heading_up)
+	map_column.add_child(heading_toggle)
+	large_map.overview = true
 	large_map.size_flags_vertical = Control.SIZE_EXPAND_FILL
 	large_map.clip_contents = true
 	map_column.add_child(large_map)
@@ -144,6 +150,11 @@ func _layout() -> void:
 func configure_course(data: Dictionary) -> void:
 	minimap.configure(data)
 	large_map.configure(data)
+
+
+## 작은 미니맵의 방향만 바꾼다. 큰 지도는 전체 경로와 북쪽 기준을 유지한다.
+func _set_minimap_heading_up(enabled: bool) -> void:
+	minimap.heading_up = enabled
 
 
 ## 실제 차량의 위치·방향을 두 지도에 같은 값으로 전달한다.
