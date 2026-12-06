@@ -72,6 +72,10 @@ pub struct CompareReport {
     pub differences: Vec<Difference>,
     /// 비교한 way 수 (Overpass 허용 도로, 추출).
     pub ways: (usize, usize),
+    /// 점을 지정했을 때 양쪽 경로 계획의 성공 여부(Overpass, 추출). 같은 오류는 성공이 아니다.
+    pub route_success: Option<(bool, bool)>,
+    /// 노드·교차로 또는 오류 요약의 일치 여부. 성공 여부와 반드시 함께 읽는다.
+    pub route_summaries_equal: Option<bool>,
 }
 
 impl CompareReport {
@@ -354,6 +358,8 @@ where
             Err(error) => format!("error: {error}"),
         };
         let (a, b) = (summary(&plan_old), summary(&plan_new));
+        report.route_success = Some((plan_old.is_ok(), plan_new.is_ok()));
+        report.route_summaries_equal = Some(a == b);
         if a != b {
             let explained = report.differences.iter().all(|d| {
                 matches!(
@@ -509,6 +515,11 @@ mod tests {
                 .iter()
                 .any(|d| d.note.contains("deletion is not confirmed"))
         );
+        assert_eq!(report.route_success, None);
+        let failed =
+            compare_with_overpass(&old_path, &dir, open, &[[0.0, 0.0], [0.0, 0.0]]).unwrap();
+        assert_eq!(failed.route_success, Some((false, false)));
+        assert_eq!(failed.route_summaries_equal, Some(true));
         let _ = std::fs::remove_dir_all(&root);
     }
 }

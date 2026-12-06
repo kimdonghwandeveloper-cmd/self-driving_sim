@@ -1,5 +1,141 @@
 # 지도 자료 (Phase 3-3)
 
+## 전국 원본 받기와 세대 보관 (PLAN-terrain-layers A-1)
+
+명시적으로 요청할 때만 다음 명령으로 Geofabrik 전국 원본과 제공 `.md5`를 받는다. 자동 갱신이나 전국 팩 교체는 하지 않는다.
+
+```powershell
+cargo.exe run --locked -p sim-tools -- --fetch-korea-pbf
+# 보관 위치·세대 수 변경(현재 세대 포함, 기본 2세대)
+cargo.exe run --locked -p sim-tools -- --fetch-korea-pbf --out cache/pbf --keep-generations 2
+```
+
+- 출처: `https://download.geofabrik.de/asia/south-korea-latest.osm.pbf` (Geofabrik/OpenStreetMap, ODbL).
+- HTTP 200·양수 Content-Length·전송 완료 크기·제공 MD5 대조·PBF 전체 블록 파싱을 모두 통과해야 게시한다. 임시 크기 상한은 2 GiB, HTTP 요청별 제한 시간은 30분이다. Content-Length 없는 응답은 거부한다.
+- `cache/pbf/<머리부 복제 시각(Unix 초)>-<SHA-256 앞 16자리>/`에 원본, 제공 체크섬(`source.md5`), 출처·크기·MD5·SHA-256 기록(`meta.toml`)을 함께 둔다. 복제 시각 없는 PBF는 거부하며 다운로드 시각을 자료 시각으로 대신 쓰지 않는다.
+- 전송은 `.download.part/` 아래 `.part` 파일에 쓰고 검증 뒤 폴더 이름 변경으로 게시한다. 실패 시 이번 실행의 임시 폴더만 지우고 기존 세대는 보존한다. 같은 원본은 같은 세대를 재사용하며, 기존 세대가 손상돼 있으면 덮어쓰지 않고 거부한다.
+- 성공 후 현재 세대와 가장 최근 이전 세대들을 설정 개수만큼 남긴다. 알려진 메타데이터와 이름이 맞는 캐시 세대만 정리한다. 보관 정리 실패는 별도 경고로 출력한다.
+- 동시 실행은 `.fetch.lock`으로 거부한다. 강제 종료 후 잠금 또는 `.download.part`가 남으면 자동 삭제하지 않는다. 다른 다운로드 프로세스가 없는지 확인한 뒤 해당 임시 파일을 정리한다.
+- MD5는 제공 체크섬과의 전송 무결성 대조이며, SHA-256은 원본 세대 식별이다. 기존 `--extract-pbf`의 `integrity="unverified"` 표기는 그대로다. 원본 세대의 검증 기록을 추출·배포 자료에 연결하는 것은 후속 단계다.
+
+실제 전국 원본 다운로드·변환·성능 측정(A-2), 갱신(A-3), 화면 출처 표시(A-4)는 별도 검증 대상이다. 계획서 체크는 자동 시험과 사용자 확인 후에만 갱신한다.
+
+### A-1 자동 검증 기록 (2026-11-26)
+
+- 작업 브랜치 `feature/pbf-pipeline`, 검증 코드 `38dcd97`. develop 워크트리에서 구현·커밋하고 test 워크트리의 detached HEAD에서 검사했다. main 병합·push는 하지 않았다.
+- `cargo.exe fmt --all -- --check`, `cargo.exe clippy --locked --all-targets --all-features -- -D warnings` 통과. 전체 Rust 시험 516개 통과, 수동 GLB 입력이 필요한 기존 시험 1개 제외.
+- 새 원본 모듈 시험 8개와 CLI 옵션 시험 1개 포함. 로컬 HTTP 서버로 상태·Content-Length·User-Agent·identity 인코딩 요청·잘린 응답을 확인했고, 주입 전송으로 중간 실패·크기 초과·체크섬 불일치·잘못된 PBF·시각 누락·동일 세대 재사용·손상 세대 거부·보관 정리·기존 원본 보존을 확인했다. 외부 네트워크 다운로드는 실행하지 않았다.
+- `cargo.exe build --locked -p sim-godot`, Godot 4.7.2 headless import(`--frame-delay 1000`), `smoke_test.gd`, `drive_replay_test.gd` 통과. 기존 주행 재생 7개 표본이 일치했다. import에는 PDB 디버그 파일 이름 축약 경고 1건이 있었으며 종료 코드는 0이다.
+- 실제 Geofabrik 서버 다운로드, 실제 전국 PBF의 변환·감사·성능 측정, 별도 PC·사람의 화면 확인은 미수행이다. 계획서 완료 체크는 하지 않았다.
+
+## 전국 팩의 원본 대조 (PLAN-terrain-layers A-2)
+
+새 원본 변환은 기존 `data/korea/`와 다른 비어 있는 폴더에서 두 번 실행한다. 아래 감사 명령은 팩 manifest의 원본 SHA-256·바이트 수와 실제 PBF를 먼저 대조하고 두 팩의 내용 해시를 검증한다.
+
+```powershell
+sim-tools.exe --audit-korea-data <새 전국 팩 폴더> --pbf <원본 PBF> --bbox <남,서,북,동>
+```
+
+감사는 원본의 모든 노드 좌표를 모은 뒤 way를 다시 읽는다. 변환기의 선택·인코딩 함수를 정답으로 쓰지 않고, 사각형 변과 선분 교차를 별도로 판정한다. 표본 영역을 가로지르는 도로는 양 끝이 영역 밖이어도 대조한다. 도로의 ID·노드 순서·좌표·보존 태그(다리·터널·층 포함)와 단순 건물 way의 윤곽·보존 태그를 비교하며, 누락·추가·값 변경은 오류 종료한다. JSON의 `problem_count`는 전체 문제 수이고 `problems`는 최대 50건이다.
+
+이 감사는 도로·단순 건물 way의 보존 검사다. 회전 제한·이름 있는 점 장소·출입구·건물 multipolygon 관계의 완전성을 판정하는 도구는 아니다. 현재 전국 팩은 건물 관계를 지원하지 않으며 `unsupported_building_relations_nationwide`로 원본의 건물 태그 관계 수를 별도 보고한다(표본 지역 개수 아님). 감사 0건만으로 건물 관계까지 빠짐없이 지원한다고 판정하지 않는다. 원본 전체 좌표를 담는 감사 프로세스의 메모리는 변환 프로세스 측정과 구분한다.
+
+원본 다운로드는 HTTP 요청 전체 30분 외에 개별 읽기 60초 제한을 적용한다. 요청마다 `Connection: close`로 새 연결을 사용한다. Windows에서 열려 있는 `.part` 파일의 디렉터리 크기 표시가 늦게 갱신될 수 있으므로 크기 표시 하나만으로 전송 중단을 판정하지 않는다.
+
+### A-2 실자료 측정 (2026-11-28)
+
+`feature/pbf-pipeline`에서 구현한 도구를 test 워크트리의 detached HEAD에서 실행했다. 현재 `data/korea/`는 교체하지 않았다. 원본·새 팩·상세 로그는 test 워크트리의 Git 제외 캐시에 보관한다.
+
+- 공식 latest 주소가 가리킨 파일: [Geofabrik 한국 2026-11-26 PBF](https://download.geofabrik.de/asia/south-korea/south-korea-261126.osm.pbf). 원본 PBF 머리부 시각은 `1795728061` = **2026-11-26 21:21:01 UTC**다.
+- 원본 크기 `292885954` bytes, 제공 MD5 `9fa7e48b18a3032108b5fc67041cb5f6` 일치, 전체 PBF 블록 파싱 통과.
+- 원본 SHA-256: `e7ca48dae35f3f72e23229b0a04317c60db41854980e4898b2dfea4ff4f8037b`.
+- 원본 세대: `cache/pbf/1795728061-e7ca48dae35f3f72/`. 측정 결과: `cache/terrain-a2-20261128/` 아래 `build-1`, `build-2`와 로그.
+- 환경: Windows x64, Ryzen 5 5600H(논리 12개), OS 인식 물리 메모리 약 19.9 GiB, Rust 1.99.1. `cargo.exe build --locked -p sim-tools`의 **dev 프로필**(sim-core opt-level 1, 외부 의존성 3)이다. release 성능 측정으로 해석하지 않는다.
+
+| 변환 단계 | 1회 | 2회 |
+| --- | ---: | ---: |
+| way 읽기 | 13.96 s | 12.31 s |
+| node 읽기 | 13.35 s | 12.90 s |
+| 인코딩·압축 | 18.50 s | 18.03 s |
+| 쓰기 | 0.20 s | 0.22 s |
+| 표시 단계 시간 합계 | 46.01 s | 43.46 s |
+| 최대 작업 집합 | 2734.7 MiB | 2728.6 MiB |
+
+위 단계 시간은 변환 함수의 측정값이며, 함수 진입 전 원본 SHA-256 계산 시간은 포함하지 않는다. 두 실행은 순차 실행했고, Windows `PeakWorkingSetSize`는 각 변환 프로세스에서 따로 측정했다.
+
+두 실행 모두 도로 way `1229496`, 회전 제한 `23419`, 장소 `1974216`(건물 way `1389821`), 건너뛴 way `0`이다.
+
+| 출력 파일 | 바이트 | 조각 수 | SHA-256 |
+| --- | ---: | ---: | --- |
+| roads.pack | 74922350 | 1281 | `eff39175c4607fe8ed6d47fc943b339c76cb41ad0c4cc628dfe5731d36866741` |
+| places.pack | 67776266 | 1357 | `0bc0a02a06bb4aaced84d3002e0525ae82deb26b81eadc67efc4dc0f6ea81b4e` |
+
+`manifest.toml`(653 bytes), `roads.pack`, `places.pack` 세 파일 모두 Windows `fc.exe /b`에서 **차이 없음**을 확인했다. 단순히 해시만 비교한 것이 아니다. 이 결과는 재현성 증거이며, 원본 보존 정확성은 아래 감사와 합성 fixture를 별도로 근거로 한다.
+
+재현 명령(출력 폴더는 기존 자료와 다른 새 폴더를 지정):
+
+```powershell
+target/debug/sim-tools.exe --fetch-korea-pbf
+target/debug/sim-tools.exe --build-korea-data cache/pbf/1795728061-e7ca48dae35f3f72/south-korea-latest.osm.pbf --out cache/terrain-a2-20261128/build-1
+target/debug/sim-tools.exe --build-korea-data cache/pbf/1795728061-e7ca48dae35f3f72/south-korea-latest.osm.pbf --out cache/terrain-a2-20261128/build-2
+fc.exe /b cache/terrain-a2-20261128/build-1/roads.pack cache/terrain-a2-20261128/build-2/roads.pack
+fc.exe /b cache/terrain-a2-20261128/build-1/places.pack cache/terrain-a2-20261128/build-2/places.pack
+```
+
+latest는 이후 날짜로 바뀔 수 있으므로 재현 시 원본 SHA-256부터 확인한다. 두 원본이 다르면 이번 바이트 비교와 동일 조건이 아니다.
+
+### 실제 지역 표본 감사
+
+아래 bbox는 회귀 시험용 임시 영역이며 시설의 법적 경계·통행 허가를 뜻하지 않는다. `--audit-korea-data`로 `build-1`을 원본과 대조했다. 표의 태그 수는 해당 태그가 있는 원본 도로 way 수다.
+
+| 표본 | bbox(남,서,북,동) | 도로 way | 건물 way | bridge / tunnel / layer | 문제 |
+| --- | --- | ---: | ---: | --- | ---: |
+| 돌산대교 주변 | 34.727,127.730,34.742,127.748 | 510 | 3247 | 7 / 0 / 11 | 0 |
+| 반포대교 남단·반포지하차도 | 37.505,126.987,37.516,127.006 | 179 | 136 | 8 / 4 / 13 | 0 |
+| 강남 건물 밀집 지역 | 37.495,127.025,37.505,127.039 | 325 | 1605 | 0 / 0 / 2 | 0 |
+
+다리 표본은 way `64707298`(`bridge=yes`, `layer=1`, 돌산로), 지하차도 표본은 way `65370054`(`tunnel=yes`, `layer=-1`, `name=올림픽대로`, 원본 `tunnel:name=반포지하차도`)다. 보존 계약의 `bridge`·`tunnel`·`layer` 값과 전체 노드·좌표를 대조했다. `bridge:structure`·`tunnel:name` 등 보존 계약 밖의 태그는 JSON 보고서에서 원본 정보로 보여주지만 팩 보존을 주장하지 않는다.
+
+상세 JSON은 test 워크트리의 `cache/terrain-a2-20261128/{dolsan,banpo,gangnam}-audit-final.json`에 있다. 원본의 **건물 태그 관계 5541개(전국 집계)**는 현재 팩에서 지원하지 않는다. 따라서 위 0건은 단순 건물 way 범위의 보존 확인이며 A-2의 “모든 건물 윤곽이 빠짐없이 들어 있음”을 확정하는 근거로 쓰지 않는다. 미지원 건물 관계와 점 장소는 건물 윤곽 감사에서 구분했다.
+
+```powershell
+target/debug/sim-tools.exe --audit-korea-data cache/terrain-a2-20261128/build-1 --pbf cache/pbf/1795728061-e7ca48dae35f3f72/south-korea-latest.osm.pbf --bbox 34.727,127.730,34.742,127.748
+target/debug/sim-tools.exe --audit-korea-data cache/terrain-a2-20261128/build-1 --pbf cache/pbf/1795728061-e7ca48dae35f3f72/south-korea-latest.osm.pbf --bbox 37.505,126.987,37.516,127.006
+target/debug/sim-tools.exe --audit-korea-data cache/terrain-a2-20261128/build-1 --pbf cache/pbf/1795728061-e7ca48dae35f3f72/south-korea-latest.osm.pbf --bbox 37.495,127.025,37.505,127.039
+```
+
+### 여수 지역 추출과 독립 감사
+
+개발 안내의 bbox `34.7480,127.7460,34.7590,127.7600`, 기본 여유 폭 150 m, `config/road_graph.toml`의 허용 도로 12종으로 추출했다.
+
+- 전국 허용 도로 1165149 way·9292825 node, 좌표 없는 참조 노드 0개.
+- 지역 159 way·검사 노드 1185개, 불완전 경계 노드 49개. 경계 노드 목록은 오류를 숨기지 않고 연결 기록에 보존되며, 이를 필요로 하는 경로는 기존 규칙대로 거부한다.
+- 시간: 원본 해시 0.20 s, way 읽기 10.60 s, node 읽기 10.23 s, 선택·연결 검사·쓰기 2.09 s. 최대 작업 집합 1208.8 MiB.
+- 세대: `cache/extracts/bbox_34.7480000_127.7460000_34.7590000_127.7600000/20261128T001252Z-afc395fd981178cf/`.
+- 본문 SHA-256 `afc395fd981178cfb570d6bc0c999090526c56f40e39c2887216a5a8182d57c3`.
+- 별도 `--audit-extract` 결과: 기대 way 159개·실제 159개·검사 노드 1185개, **보존 규칙 위반 0건**.
+
+기존 Overpass(`testdata/yeosu-expo/graph-2026-11-06.osm.json`, 기준 시각 `2026-11-06T07:02:21Z`)와 비교하면 허용 도로는 기존 83개·새 추출 159개다. 추가 76개만 `equivalence unverified`로 분류됐고, 공통 way의 태그·노드 순서·공통 노드 좌표 차이는 보고되지 않았다. 추가 도로는 bbox 여유 영역 또는 수집·시각 차이의 가능성이 있으나 편집 이력을 확인하지 않았으므로 정상 변경·삭제·추출 결함 중 어느 것으로도 단정하지 않는다.
+
+같은 두 점 `34.75264,127.74712;34.74972,127.74816`에서 양쪽 경로 계획이 성공했고 노드 열·교차로 요약이 일치했다. 비교 명령에 성공 플래그를 추가해 같은 오류가 나왔을 뿐인 경우를 성공으로 오인하지 않게 했다. 기존 저장 경로 `route-junctions.toml` 로드도 성공했다(도로 면 30개·충돌체 452개). 저장 스냅샷 재생과 최신 자료 재계획은 구분해 확인했다.
+
+원본 세대의 MD5는 검증했지만 기존 추출 메타데이터는 로컬 파일 입력에 대해 계속 `integrity="unverified"`를 쓴다. 검증 기록을 추출·배포 메타데이터에 연결하는 후속 작업 없이 이 값을 검증 완료로 바꾸지 않았다.
+
+```powershell
+target/debug/sim-tools.exe --extract-pbf cache/pbf/1795728061-e7ca48dae35f3f72/south-korea-latest.osm.pbf --bbox 34.7480,127.7460,34.7590,127.7600
+target/debug/sim-tools.exe --audit-extract <생성된 세대 폴더> --pbf cache/pbf/1795728061-e7ca48dae35f3f72/south-korea-latest.osm.pbf
+target/debug/sim-tools.exe --compare-overpass testdata/yeosu-expo/graph-2026-11-06.osm.json --extract <생성된 세대 폴더> --pbf cache/pbf/1795728061-e7ca48dae35f3f72/south-korea-latest.osm.pbf --pick-points '34.75264,127.74712;34.74972,127.74816'
+```
+
+### A-2 코드 검증과 남은 범위
+
+- 검증 코드 `1197607`을 test 워크트리의 detached HEAD에서 검사했다. `cargo.exe fmt --all -- --check`, `cargo.exe clippy --locked --all-targets --all-features -- -D warnings` 통과.
+- `cargo.exe test --locked --all-features`: **519개 통과, 기존 수동 GLB 입력 시험 1개 제외**. 새 전국 팩 감사 3개 시험에서 일반·DenseNode, 영역을 가로지르는 도로, 다리·터널·층 태그, 건물 윤곽·높이 변경, 도로 누락, 원본 판본 불일치, 점 장소 구분을 확인했다. 기존 비교 시험에는 양쪽 경로가 같은 오류로 실패해도 성공 플래그가 false인 검사를 추가했다.
+- `cargo.exe build --locked -p sim-tools -p sim-godot` 및 Godot 4.7.2 headless `smoke_test.gd`·`drive_replay_test.gd` 통과. 기존 주행 재생 7개 표본 일치.
+- 상세 시험 로그: test 워크트리 `cache/terrain-a2-20261128/rust-tests-route-status.log`. 지역 감사·Overpass 비교 로그도 같은 폴더에 보존한다.
+- **A-2 전체 완료 체크는 하지 않았다.** 건물 관계 5541개는 현재 형식의 미지원 범위이며, 모든 건물 윤곽의 완전성을 확인하려면 관계 윤곽 지원과 별도 감사가 필요하다. 추가 도로 76개의 OSM 편집 이력 확인, 사람이 실제 지역을 주행하는 검수도 하지 않았다.
+- A-3 자료 갱신·보정 중복 거부, A-4 화면 출처 표시에는 아직 착수하지 않았다. 현재 `data/korea/` 교체·main 병합·push는 하지 않았다.
+
 ## 상태: 가상 교육 코스 선택됨 (2026-11-06)
 
 Codex가 제안하고 사용자가 전달한 선택안에 따라 아래 통로를 **가상 교육 코스**로 쓴다.
