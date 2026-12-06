@@ -251,6 +251,7 @@ pub fn build_road_course_with(
         MAX_EXTENT_M,
     )?;
     course.goal = Some(goal_pose(&piece.centerline)?);
+    course.route_guidance = super::route_guidance::RouteGuidance::new(&piece.centerline, &[]);
     Ok(course)
 }
 
@@ -420,6 +421,7 @@ pub fn finish_course(
         notices,
         start,
         goal: None,
+        route_guidance: Default::default(),
         surfaces: Vec::new(),
         strips,
         areas,

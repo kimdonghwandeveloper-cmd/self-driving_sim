@@ -29,6 +29,7 @@ use super::junction::{self, ArmInput};
 use super::map::{self, CURB_THICKNESS_M, LatLon, project};
 use super::osm_graph::{OsmGraphWay, node_degrees};
 use super::road_geom::{self, RoadSpec};
+use super::route_guidance::{Crossing, RouteGuidance};
 
 /// 교차로 모서리 원호 반경 기본값(m). 임시값.
 pub const CORNER_RADIUS_M: f32 = 3.0;
@@ -518,6 +519,7 @@ pub fn build_route_course_detailed(
         .map(|(&i, build)| (i, (build.area.center, build.contact_radius_m)))
         .collect();
     let mut guide: Vec<Vec2> = Vec::new();
+    let mut crossings = Vec::new();
     let mut first_piece: Option<Vec<Vec2>> = None;
     let mut last_piece: Vec<Vec2> = Vec::new();
     for pair in breaks.windows(2) {
@@ -545,8 +547,16 @@ pub fn build_route_course_detailed(
         if builds.contains_key(&a)
             && let [.., before, from] = guide[..]
         {
-            let crossing = crossing_guide(from, before, at(route[a]), &piece.centerline);
-            guide.extend(crossing);
+            let center = at(route[a]);
+            let first = guide.len() - 1;
+            guide.extend(crossing_guide(from, before, center, &piece.centerline));
+            crossings.push(Crossing {
+                first,
+                last: guide.len() - 1,
+                center,
+                entry: from - before,
+                exit: piece.centerline[1] - piece.centerline[0],
+            });
             guide.extend(piece.centerline[1..].iter().copied());
         } else {
             guide.extend(piece.centerline.iter().copied());
@@ -604,6 +614,7 @@ pub fn build_route_course_detailed(
         ROUTE_MAX_EXTENT_M,
     )?;
     course.goal = Some(map::goal_pose(&last_piece)?);
+    course.route_guidance = RouteGuidance::new(&guide, &crossings);
     // 저장 후 화면에서만 발견되던 형상 오류를 생성 시점에 같은 계약으로 검사한다.
     if let Err(error) = course.validate() {
         let message = format!("course shape check failed: {error}");
@@ -933,6 +944,18 @@ mod tests {
                 .unwrap_or_else(|e| panic!("{name}: {e}"));
             assert_eq!(built.junctions, vec![10], "{name}");
             assert_eq!(built.course.areas.len(), 1, "{name}");
+            let guidance = &built.course.route_guidance;
+            assert_eq!(guidance.points, built.guide, "{name}");
+            assert_eq!(guidance.turns.len(), 1, "{name}");
+            let turn = guidance.turns[0];
+            use super::super::route_guidance::TurnKind;
+            let expected = match name {
+                "three-turn" | "four-turn-other" => TurnKind::Right,
+                "three-turn-east" | "four-turn" => TurnKind::Left,
+                _ => TurnKind::Straight,
+            };
+            assert_eq!(turn.kind, expected, "{name}");
+            assert!((45.0..55.0).contains(&turn.distance_m), "{name}: {turn:?}");
             // 경로 조각 2개 + 곁가지마다 노면·표시선 띠 3개.
             assert_eq!(built.course.strips.len(), 3 * (2 + stubs), "{name}");
             let result = follow_path(&built.course, &built.guide, 3.0);

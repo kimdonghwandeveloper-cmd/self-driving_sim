@@ -179,6 +179,8 @@ pub struct CourseDef {
     pub start: Motion,
     /// 경로 끝 목표 자세(표시용, 4-6). 지도 코스만 있고 개발 코스는 `None`이다.
     pub goal: Option<Motion>,
+    /// 확정 경로의 화면 표시용 안내선. 자유 주행 코스에서는 비어 있다.
+    pub route_guidance: super::route_guidance::RouteGuidance,
     /// 포장 노면 영역(시각 표시).
     pub surfaces: Vec<GroundRect>,
     /// 굽은 길 노면·표시선 띠(시각 표시). 지도 코스에서 쓴다.
@@ -255,6 +257,7 @@ pub fn training_course() -> CourseDef {
         notices: Vec::new(),
         start: Motion::default(),
         goal: None,
+        route_guidance: Default::default(),
         surfaces: vec![rect_between((-half, half), (rear, front))],
         strips: Vec::new(),
         areas: Vec::new(),
@@ -306,6 +309,7 @@ pub fn calibration_course() -> CourseDef {
         notices: Vec::new(),
         start: Motion::default(),
         goal: None,
+        route_guidance: Default::default(),
         surfaces: Vec::new(),
         strips: Vec::new(),
         areas: Vec::new(),

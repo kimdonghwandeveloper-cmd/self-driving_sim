@@ -18,6 +18,7 @@ const GOAL_LABEL_Y_M := 3.0
 const ELEVATION_STEP_M := 4.0
 const TERRAIN_MARGIN_M := 160.0
 const CourseTerrain = preload("res://presentation/course_terrain.gd")
+const ROAD_SURFACE_OFFSET_M := 0.012
 var _sample_height: Callable
 var _terrain: CourseTerrain
 
@@ -56,14 +57,14 @@ func build(data: Dictionary, height_at: Callable = Callable()) -> void:
 				var d := right[i].lerp(right[i + 1], t1)
 				vertices.append_array(PackedVector3Array([a, b, c, b, d, c]))
 		var is_line: bool = strip.kind == "edge_line"
-		_triangles(vertices, 0.016 if is_line else 0.012, paint.edge_line if is_line else asphalt, not is_line)
+		_triangles(vertices, 0.016 if is_line else ROAD_SURFACE_OFFSET_M, paint.edge_line if is_line else asphalt, not is_line)
 	# 면은 모두 메시 하나로 합친다(도로 면 코스는 면이 천 개가 넘는다).
 	var area_vertices := PackedVector3Array()
 	for area in data.get("areas", []):
 		var boundary: PackedVector3Array = area.boundary
 		for i in range(boundary.size()):
 			area_vertices.append_array(PackedVector3Array([area.center, boundary[i], boundary[(i + 1) % boundary.size()]]))
-	_triangles(area_vertices, 0.012, asphalt, true)
+	_triangles(area_vertices, ROAD_SURFACE_OFFSET_M, asphalt, true)
 	for marking in data.get("markings", []):
 		_box(marking.rect, 0.004, 0.016, COLORS.stop_line, paint.get(marking.kind, paint.stop_line))
 	_colliders(data.get("colliders", []), concrete)

@@ -9,6 +9,7 @@ use super::{
     map,
     road_blocks::{BlockDirection, RoadBlock},
     road_geom,
+    route_guidance::{Crossing, RouteGuidance},
 };
 use crate::vehicle::{Motion, VEHICLE_FOOTPRINT, collision};
 use glam::Vec2;
@@ -217,6 +218,7 @@ pub(crate) fn build_resolved_block_route_course(
         .map(|b| (b.block_id.clone(), b))
         .collect();
     let mut tagged: Vec<GuidePoint> = Vec::new();
+    let mut crossings = Vec::new();
     let mut block_spans = Vec::new();
     for (index, t) in plan.traversals.iter().enumerate() {
         let b = source[&t.block_id];
@@ -281,6 +283,16 @@ pub(crate) fn build_resolved_block_route_course(
                         Some(connection.via_node),
                     );
                 }
+            }
+            // 단순 블록 분할이나 순수 고리 반복에는 회전 안내를 만들지 않는다.
+            if let Some(joint) = joint.filter(|j| j.openings.len() > 2) {
+                crossings.push(Crossing {
+                    first: n - 1,
+                    last: tagged.len() - 1,
+                    center: joint.center,
+                    entry: from - before,
+                    exit: line[1] - line[0],
+                });
             }
         }
         let begin = tagged.len().saturating_sub(1);
@@ -353,6 +365,7 @@ pub(crate) fn build_resolved_block_route_course(
     .map_err(|m| placement(first, m))?;
     let mut course = course;
     course.goal = Some(goal);
+    course.route_guidance = RouteGuidance::new(&guide, &crossings);
     course.notices.extend(model.diagnostics.iter().cloned());
     course
         .validate()

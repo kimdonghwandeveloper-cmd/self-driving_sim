@@ -3,6 +3,7 @@ extends Node3D
 
 const Preview = preload("res://preview/vehicle_preview.gd")
 const CourseMesh = preload("res://presentation/course_mesh.gd")
+const RouteOverlay = preload("res://presentation/route_overlay.gd")
 const Visual = preload("res://presentation/vehicle_visual.gd")
 const Rig = preload("res://presentation/camera_rig.gd")
 const Dashboard = preload("res://presentation/drive_dashboard.gd")
@@ -95,6 +96,7 @@ var ground := MeshInstance3D.new()
 var road_cells := {}
 ## 실제 상태를 표시하는 전용 계기판.
 var dashboard: Control
+var route_overlay: RouteOverlay
 
 ## 전달받은 코스로 화면을 만들고 실패 시 메시를 생성하지 않는다.
 func start(course_name: String, force_preview: bool = false) -> void:
@@ -117,7 +119,13 @@ func start(course_name: String, force_preview: bool = false) -> void:
 	add_child(scene_content)
 	var course_mesh := CourseMesh.new()
 	scene_content.add_child(course_mesh)
-	course_mesh.build(data, Callable(vehicle, "road_height") if data.get("has_elevation", false) else Callable())
+	var height_at := Callable(vehicle, "road_height") if data.get("has_elevation", false) else Callable()
+	course_mesh.build(data, height_at)
+	route_overlay = RouteOverlay.new()
+	scene_content.add_child(route_overlay)
+	route_overlay.configure(data, height_at)
+	# 교육 시나리오는 절차 안내가 우선이므로 자유 주행용 노면 표식을 표시하지 않는다.
+	route_overlay.visible = route_overlay.has_route() and not _has_scenario()
 	ground.visible = not data.get("has_elevation", false)
 	var bounds := CourseMesh.ground_bounds(data)
 	if not is_preview and fallback_notice.is_empty():
@@ -151,6 +159,8 @@ func start(course_name: String, force_preview: bool = false) -> void:
 	warnings_label.text = "\n".join(warnings)
 	dismiss.visible = not warnings_label.text.is_empty()
 	notice.text = "\n".join(vehicle.call("course_notices"))
+	if route_overlay.visible:
+		notice.text += "\nG: 노면 경로 안내 켜기/끄기"
 	if data.get("has_elevation", false):
 		notice.text += "\n지형 고도: Mapzen Terrain Tiles (약 30 m)"
 	elif data.has("elevation_notice"):
@@ -389,6 +399,8 @@ func _refresh_dashboard() -> void:
 			"alert": "\n".join(alerts),
 		})
 	dashboard.update_vehicle(vehicle.position, vehicle.rotation.y)
+	if is_instance_valid(route_overlay):
+		route_overlay.update_progress(dashboard.minimap.progress_m)
 
 ## 차체 움직임(`SimVehicle.body_pose`, 계약 v1.9)으로 차체를 기울이고, 입석 카메라는 `body_follow`만큼 따라가게 한다.
 func _apply_body_pose(pose: Dictionary) -> void:
@@ -497,12 +509,17 @@ static func _movement(speed_mps: float) -> String:
 		return "정지"
 	return "전진" if speed_mps > 0.0 else "후진"
 
-## 시나리오 조작 키(F5~F8)와, 임시 노드에서만 시야 미리보기 키를 받는다. 주행 입력은 만들지 않는다.
+## 시나리오·노면 안내 전환과 미리보기 키를 처리한다. 주행 입력은 만들지 않는다.
 func _unhandled_key_input(event: InputEvent) -> void:
 	if not failure.is_empty() or not event is InputEventKey or not event.pressed or event.echo:
 		return
 	if event.physical_keycode in SCENARIO_KEYS and _has_scenario():
 		_scenario_action(SCENARIO_KEYS[event.physical_keycode])
+		get_viewport().set_input_as_handled()
+		return
+	if event.physical_keycode == KEY_G and is_instance_valid(route_overlay) and route_overlay.has_route() and not _has_scenario():
+		route_overlay.visible = not route_overlay.visible
+		route_overlay.update_progress(dashboard.minimap.progress_m)
 		get_viewport().set_input_as_handled()
 		return
 	if not is_preview:
