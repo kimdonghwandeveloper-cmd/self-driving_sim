@@ -3,9 +3,14 @@ extends Control
 
 const MiniMap = preload("res://presentation/course_minimap.gd")
 const Dial = preload("res://presentation/speed_dial.gd")
+const OFF_ROUTE_M := 15.0
+const NEAR_GOAL_M := 50.0
+const TURN_NAMES := {"left": "좌회전", "right": "우회전", "u_turn": "유턴"}
 var speed := Label.new()
 var gears := Label.new()
 var state := Label.new()
+var route_hint := Label.new()
+var _route_turns: Array = []
 var metrics := Label.new()
 var panel := PanelContainer.new()
 var minimap := MiniMap.new()
@@ -59,6 +64,10 @@ func _ready() -> void:
 	state.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	state.max_lines_visible = 2
 	status_column.add_child(state)
+	route_hint.add_theme_font_size_override("font_size", 12)
+	route_hint.add_theme_color_override("font_color", Color("a1daff"))
+	route_hint.hide()
+	status_column.add_child(route_hint)
 	var buttons := HBoxContainer.new()
 	status_column.add_child(buttons)
 	_button(buttons, toggle_map, "지도", _toggle_map)
@@ -148,8 +157,10 @@ func _layout() -> void:
 
 ## Rust 코스 형상을 두 지도에 전달한다. 배경 타일이나 네트워크를 사용하지 않는다.
 func configure_course(data: Dictionary) -> void:
+	_route_turns = data.get("turns", [])
 	minimap.configure(data)
 	large_map.configure(data)
+	_update_route_hint()
 
 
 ## 작은 미니맵의 방향만 바꾼다. 큰 지도는 전체 경로와 북쪽 기준을 유지한다.
@@ -161,6 +172,29 @@ func _set_minimap_heading_up(enabled: bool) -> void:
 func update_vehicle(position_3d: Vector3, heading_rad: float) -> void:
 	minimap.update_vehicle(position_3d, heading_rad)
 	large_map.update_vehicle(position_3d, heading_rad)
+	_update_route_hint()
+
+
+## 미니맵의 경로 투영을 재사용해 경로 이탈, 목적지 부근, 다음 회전 순서로 안내한다.
+func _update_route_hint() -> void:
+	var message := ""
+	if minimap.has_goal and minimap.route_points.size() > 1:
+		if minimap.cross_track_m > OFF_ROUTE_M:
+			message = "경로 이탈"
+		else:
+			var remaining := maxf(0.0, minimap.goal_progress_m - minimap.progress_m)
+			if remaining <= NEAR_GOAL_M:
+				message = "목적지 부근"
+			else:
+				message = "목적지까지 %d m" % ceili(remaining)
+				for turn: Dictionary in _route_turns:
+					var distance := float(turn.distance_m) - minimap.progress_m
+					if distance < 0.0 or distance >= remaining or not TURN_NAMES.has(turn.kind):
+						continue
+					message = "다음: %s %d m" % [TURN_NAMES[turn.kind], ceili(distance)]
+					break
+	route_hint.text = message
+	route_hint.visible = not message.is_empty()
 
 
 ## 전체 출처 안내는 정보창에 두고 저작권 표기는 접어도 계속 표시한다.

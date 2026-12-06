@@ -145,6 +145,11 @@ func _check_drive_and_return() -> void:
 	if not distances.is_empty():
 		_check(distances[0] == 0.0 and distances[-1] > 0.0, "주행 경로 누적 거리 오류")
 	_check(route == loaded.get("route", {}) and data.get("turns", []) == loaded.get("turns", []), "저장 경로 안내 자료 재로드 불일치")
+	_check(drive.dashboard.route_hint.visible and not drive.dashboard.route_hint.text.is_empty(), "실제 경로의 주행 HUD 안내가 비어 있음")
+	drive.dashboard.update_vehicle(data.goal.position, 0.0)
+	_check(drive.dashboard.route_hint.text == "목적지 부근", "저장 경로의 실제 목표가 HUD에 반영되지 않음")
+	drive.dashboard.update_vehicle(data.goal.position + Vector3(10000.0, 0.0, 0.0), 0.0)
+	_check(drive.dashboard.route_hint.text == "경로 이탈", "경로 이탈 HUD 누락")
 	var initial: Vector3 = drive.vehicle.position
 	drive.vehicle.set("read_input", false)
 	drive.vehicle.call("send_command", "engine_toggle")

@@ -16,6 +16,8 @@ var route_distances := PackedFloat32Array()
 var progress_m := 0.0
 var progress_segment := 0
 var progress_fraction := 0.0
+var cross_track_m := INF
+var goal_progress_m := 0.0
 var bounds := Rect2(Vector2(-10, -10), Vector2(20, 20))
 var vehicle_position := Vector2.ZERO
 var heading := 0.0
@@ -79,6 +81,10 @@ func configure(data: Dictionary) -> void:
 		var point: Vector3 = target.position
 		goal = Vector2(point.x, point.z)
 		bounds = bounds.expand(goal)
+	goal_progress_m = 0.0
+	if has_goal and route_points.size() > 1:
+		var projection := _project_route(goal, route_distances[-1])
+		goal_progress_m = _projected_distance(projection)
 	bounds = bounds.grow(3.0)
 	queue_redraw()
 
@@ -97,29 +103,40 @@ func update_vehicle(position_3d: Vector3, heading_rad: float) -> void:
 
 ## 차량과 가장 가까운 경로 선분에 투영한다. 같은 위치를 재방문하면 이전 진행 거리와 가까운 쪽을 택한다.
 func _update_progress() -> void:
-	var best_error := INF
-	var previous_progress := progress_m
-	progress_segment = 0
-	progress_fraction = 0.0
-	progress_m = 0.0
+	var projection := _project_route(vehicle_position, progress_m)
+	progress_segment = int(projection.x)
+	progress_fraction = projection.y
+	cross_track_m = sqrt(projection.z)
+	progress_m = _projected_distance(projection)
+
+
+## 선분 번호, 선분 내 비율, 거리의 제곱을 반환한다. 동점이면 기준 누적 거리에 가까운 선분을 선택한다.
+func _project_route(point: Vector2, reference_m: float) -> Vector3:
+	var best := Vector3(0.0, 0.0, INF)
 	for i in range(route_points.size() - 1):
 		var start := route_points[i]
 		var delta := route_points[i + 1] - start
 		var length_squared := delta.length_squared()
 		if length_squared == 0.0:
 			continue
-		var fraction := clampf((vehicle_position - start).dot(delta) / length_squared, 0.0, 1.0)
-		var error := vehicle_position.distance_squared_to(start + delta * fraction)
-		var distance := lerpf(route_distances[i], route_distances[i + 1], fraction)
-		if is_equal_approx(error, best_error):
-			if absf(distance - previous_progress) >= absf(progress_m - previous_progress):
+		var fraction := clampf((point - start).dot(delta) / length_squared, 0.0, 1.0)
+		var error := point.distance_squared_to(start + delta * fraction)
+		var candidate := Vector3(i, fraction, error)
+		if is_equal_approx(error, best.z):
+			if absf(_projected_distance(candidate) - reference_m) >= absf(_projected_distance(best) - reference_m):
 				continue
-		elif error >= best_error:
+		elif error >= best.z:
 			continue
-		best_error = error
-		progress_segment = i
-		progress_fraction = fraction
-		progress_m = distance
+		best = candidate
+	return best
+
+
+## 선분 투영 결과를 경로 시작부터의 누적 거리로 환산한다.
+func _projected_distance(projection: Vector3) -> float:
+	var segment := int(projection.x)
+	if segment + 1 >= route_distances.size():
+		return 0.0
+	return lerpf(route_distances[segment], route_distances[segment + 1], projection.y)
 
 
 ## 지도의 실제 표시 영역과 전체 코스에 맞는 배율을 사용한다.
