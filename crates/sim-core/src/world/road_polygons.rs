@@ -328,6 +328,7 @@ fn build_course_from_polygons(
         notices,
         start,
         goal: None,
+        route_guidance: Default::default(),
         surfaces: Vec::new(),
         strips: Vec::new(),
         areas: polygons

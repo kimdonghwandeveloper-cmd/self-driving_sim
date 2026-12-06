@@ -138,6 +138,13 @@ func _check_drive_and_return() -> void:
 	var data: Dictionary = drive.vehicle.call("course_data")
 	var loaded: Dictionary = ClassDB.class_call_static("SimCourse", "build", name)
 	_check(loaded.get("ok", false) and loaded.get("start") == data.get("start"), "저장 경로 재로드 불일치")
+	var route: Dictionary = data.get("route", {})
+	var points: PackedVector3Array = route.get("points", PackedVector3Array())
+	var distances: PackedFloat32Array = route.get("distances_m", PackedFloat32Array())
+	_check(points.size() > 1 and points.size() == distances.size(), "주행 경로의 점·거리 배열 불일치")
+	if not distances.is_empty():
+		_check(distances[0] == 0.0 and distances[-1] > 0.0, "주행 경로 누적 거리 오류")
+	_check(route == loaded.get("route", {}) and data.get("turns", []) == loaded.get("turns", []), "저장 경로 안내 자료 재로드 불일치")
 	var initial: Vector3 = drive.vehicle.position
 	drive.vehicle.set("read_input", false)
 	drive.vehicle.call("send_command", "engine_toggle")

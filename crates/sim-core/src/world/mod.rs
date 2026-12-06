@@ -29,6 +29,7 @@ pub mod road_geom;
 pub mod road_polygons;
 pub mod road_snapshot;
 pub mod route;
+pub mod route_guidance;
 pub mod route_plan;
 pub mod scenery;
 #[cfg(test)]
