@@ -1823,6 +1823,58 @@ mod tests {
         assert!(error.contains("node IDs"), "{error}");
     }
 
+    /// 회전교차로를 지나는 여수 경로가 모두 원형 차로로 만들어지고 세 속도에서 연석에 닿지 않는지 확인한다(RB-2).
+    ///
+    /// 회전교차로 지원 전에는 원형 도로 위 진입 노드를 일반 교차로로 만들다 `bends within`으로 거부됐다.
+    #[test]
+    fn yeosu_roundabout_routes_are_drivable() {
+        // 엑스포역 앞 회전교차로(way 1459775355, 반지름 약 16 m)의 일방통행 진입로 4곳 × 진출로 4곳.
+        // 진입로: 덕충안길(186838340), 1347921650, 1459775351, 1459775352. 진출로: 1459775353, 1347921648, 1347921649, 1459775350.
+        let ways = real_snapshot();
+        let config = RoadGraphConfig::default();
+        let entries = [
+            [34.752_968_3, 127.747_067_9],
+            [34.753_441_1, 127.746_821_8],
+            [34.753_320_3, 127.746_233_6],
+            [34.752_838_6, 127.746_419_2],
+        ];
+        let exits = [
+            [34.752_881_4, 127.746_996_6],
+            [34.753_296, 127.746_996_2],
+            [34.752_957_8, 127.746_176_2],
+            [34.753_38, 127.746_281_9],
+        ];
+        for a in entries {
+            for b in exits {
+                let planned = plan_route_detailed(&ways, None, "snapshot", &[a, b], &config)
+                    .unwrap_or_else(|e| panic!("{a:?} -> {b:?}: {e}"));
+                assert!(
+                    planned
+                        .course
+                        .course
+                        .notices
+                        .iter()
+                        .any(|n| n.contains("roundabout")),
+                    "{a:?} -> {b:?}: {:?}",
+                    planned.course.course.notices
+                );
+                assert!(
+                    planned.avoided.is_empty(),
+                    "{a:?} -> {b:?}: {:?}",
+                    planned.avoided
+                );
+                for speed in [2.0, 4.0, 6.0] {
+                    let result = follow_path(&planned.course.course, &planned.course.guide, speed);
+                    assert_eq!(result.impacts, 0, "{a:?} -> {b:?} {speed} m/s: {result:?}");
+                    assert!(
+                        result.remaining_m < 12.5,
+                        "{a:?} -> {b:?} {speed} m/s: {result:?}"
+                    );
+                }
+            }
+        }
+    }
+
     /// 예전에 교차로 연석에 막혔던 여수 경로가 끝까지 가는지 확인한다(4-6).
     ///
     /// - 12333444324: 135° 급회전. 안내선 원호 반경이 최소 회전 반경에 가까워 바깥 연석에 닿았다.
