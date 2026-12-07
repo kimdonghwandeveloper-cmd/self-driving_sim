@@ -528,12 +528,14 @@ static func _movement(speed_mps: float) -> String:
 		return "정지"
 	return "전진" if speed_mps > 0.0 else "후진"
 
-## 경로 코스 목표 도달 신호(`SimVehicle.goal_reached`)를 받아 차량을 멈추고 결과 창을 띄운다. 교육 시나리오는 자체 결과를 쓴다.
+## 경로 코스 목표 도달 신호(`SimVehicle.goal_reached`)를 받아 조작 입력을 끊고 제동해 세운 뒤 결과 창을 띄운다. 교육 시나리오는 자체 결과를 쓴다.
 func _on_goal_reached(elapsed_s: float, avg_cte_m: float, max_cte_m: float, impacts: int) -> void:
 	if _has_scenario() or not is_instance_valid(arrival_panel):
 		return
 	var metrics: Dictionary = vehicle.call("evaluation_metrics")
-	vehicle.set_physics_process(false)
+	# 운전자 입력 대신 최대 제동을 넣어 차량을 자연스럽게 세운다(다시 주행하면 새 세션이라 입력이 돌아온다).
+	vehicle.set("read_input", false)
+	vehicle.call("set_manual_input", 0.0, 1.0, 0.0)
 	arrival_panel.show_result({
 		"elapsed_s": elapsed_s,
 		"distance_m": float(metrics.get("distance_m", 0.0)),

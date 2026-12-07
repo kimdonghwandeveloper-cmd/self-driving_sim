@@ -36,14 +36,19 @@ func _run() -> void:
 	await process_frame
 	_check(drive.arrival_panel.visible, "도달 신호 뒤 결과 창이 보이지 않음")
 	_check(drive.arrival_panel.lines.text.contains("주행 거리"), "결과 창 내용 없음")
-	_check(not drive.vehicle.is_physics_processing(), "도달 뒤 차량이 계속 움직임")
+	_check(not bool(drive.vehicle.get("read_input")), "도달 뒤에도 운전자 입력을 받음")
+	drive.vehicle.call("send_command", "engine_toggle")
+	drive.vehicle.call("send_command", "gear_drive")
+	for i in 64:
+		await physics_frame
+	_check(absf(float(drive.vehicle.call("speed_mps"))) < 0.05, "도달 뒤 제동으로 서 있지 않음")
 	drive.arrival_panel.restart_button.pressed.emit()
 	_check(restarted == [ROUTE], "다시 주행이 같은 코스를 요청하지 않음: %s" % [restarted])
 	drive.arrival_panel.map_button.pressed.emit()
 	_check(to_map.size() == 1, "다른 경로 선택 요청 없음")
 	drive.free()
 	if failures.is_empty():
-		print("ARRIVAL RESULT OK: 결과 글 · 도달 전 숨김 · 도달 뒤 표시·정지 · 다시 주행·지도 요청")
+		print("ARRIVAL RESULT OK: 결과 글 · 도달 전 숨김 · 도달 뒤 표시·제동 정지 · 다시 주행·지도 요청")
 		quit(0)
 	else:
 		for message in failures:
