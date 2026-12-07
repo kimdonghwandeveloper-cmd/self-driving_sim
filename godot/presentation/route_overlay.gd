@@ -121,7 +121,8 @@ func _append_ribbon(vertices: PackedVector3Array, line: PackedVector3Array) -> v
 ## 다음 비직진 교차로 30m 전의 노면에 방향을 가리키는 삼각 화살표를 더한다.
 func _append_turn(vertices: PackedVector3Array, first: float, last: float) -> void:
 	for turn: Dictionary in _turns:
-		if turn.kind == "straight" or float(turn.distance_m) < first:
+		# 회전교차로는 노면 띠가 원형 차로를 따라가므로 화살표를 따로 그리지 않는다.
+		if turn.kind in ["straight", "roundabout"] or float(turn.distance_m) < first:
 			continue
 		var distance := float(turn.distance_m) - TURN_LEAD_M
 		if distance < first or distance > last:

@@ -292,6 +292,7 @@ pub(crate) fn build_resolved_block_route_course(
                     center: joint.center,
                     entry: from - before,
                     exit: line[1] - line[0],
+                    roundabout_exit: None,
                 });
             }
         }

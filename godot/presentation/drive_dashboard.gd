@@ -5,7 +5,7 @@ const MiniMap = preload("res://presentation/course_minimap.gd")
 const Dial = preload("res://presentation/speed_dial.gd")
 const OFF_ROUTE_M := 15.0
 const NEAR_GOAL_M := 50.0
-const TURN_NAMES := {"left": "좌회전", "right": "우회전", "u_turn": "유턴"}
+const TURN_NAMES := {"left": "좌회전", "right": "우회전", "u_turn": "유턴", "roundabout": "회전교차로"}
 var speed := Label.new()
 var gears := Label.new()
 var state := Label.new()
@@ -191,7 +191,10 @@ func _update_route_hint() -> void:
 					var distance := float(turn.distance_m) - minimap.progress_m
 					if distance < 0.0 or distance >= remaining or not TURN_NAMES.has(turn.kind):
 						continue
-					message = "다음: %s %d m" % [TURN_NAMES[turn.kind], ceili(distance)]
+					var name: String = TURN_NAMES[turn.kind]
+					if turn.kind == "roundabout":
+						name += " %d번째 출구" % int(turn.get("exit", 1))
+					message = "다음: %s %d m" % [name, ceili(distance)]
 					break
 	route_hint.text = message
 	route_hint.visible = not message.is_empty()

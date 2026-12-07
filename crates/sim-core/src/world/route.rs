@@ -16,6 +16,9 @@
 //! 경로가 지나는 쪽만 그린다(진행 방향 검사는 경로 계획 [`super::route_plan`]이 한다).
 //! 교차로 때문에 거부되면 [`BuildFailure::node`]에 그 교차로 노드를 담아, 경로 계획이 그 교차로를 피해 다시 찾게 한다.
 //!
+//! 회전교차로: 경로가 원형 way(`junction=roundabout|circular`)를 지나는 구간은 일반 교차로 대신 원형 차로·중앙 섬·
+//! 진입·진출구로 만든다([`roundabout`], `PLAN-roundabout.md`).
+//!
 //! 단순화(PLAN 4-8 규칙에서만): 교차로 형상 규칙(좁은 팔 각도, 교차로 근처 굽음, 짧은 팔)에 걸리는 교차로는 경로에 없는 팔을
 //! 그리지 않고 보통 굽은 길처럼 잇는다([`RouteCourse::simplified`]). 그렇게 이은 조각을 만들 수 없으면(돌 수 없는
 //! 꺾임 등) 그 교차로 노드를 원인으로 돌려준다.
@@ -30,6 +33,9 @@ use super::map::{self, CURB_THICKNESS_M, LatLon, project};
 use super::osm_graph::{OsmGraphWay, node_degrees};
 use super::road_geom::{self, RoadSpec};
 use super::route_guidance::{Crossing, RouteGuidance};
+
+#[path = "route_roundabout.rs"]
+mod roundabout;
 
 /// 교차로 모서리 원호 반경 기본값(m). 임시값.
 pub const CORNER_RADIUS_M: f32 = 3.0;
@@ -183,6 +189,11 @@ impl<'a> Graph<'a> {
         })
     }
 
+    /// 노드 `id`를 기준점 `origin`에서 본 지역 평면 좌표로 바꾼다.
+    fn xy(&self, id: u64, origin: LatLon) -> Vec2 {
+        project(origin, self.pos[&id])
+    }
+
     /// 노드가 교차로(차수 3 이상)인지 판정한다.
     fn is_junction(&self, id: u64) -> bool {
         self.degree.get(&id).is_some_and(|&d| d >= 3)
@@ -256,7 +267,19 @@ pub fn shape_nodes(
     let Some(origin) = route.first().and_then(|id| graph.pos.get(id)).copied() else {
         return Ok(used);
     };
-    for &id in route.iter().filter(|&&id| graph.is_junction(id)) {
+    let mut junctions: BTreeSet<u64> = route
+        .iter()
+        .copied()
+        .filter(|&id| graph.is_junction(id))
+        .collect();
+    // 회전교차로는 고리 전체와 고리에 붙은 모든 팔을 쓴다.
+    for (entry, _) in roundabout::ring_spans(&graph, route) {
+        if let Ok(ring) = roundabout::ring_nodes(&graph, route[entry]) {
+            used.extend(&ring);
+            junctions.extend(ring);
+        }
+    }
+    for id in junctions {
         for &(neighbor, _) in graph.adjacent.get(&id).into_iter().flatten() {
             used.extend(graph.walk(id, neighbor, ARM_WALK_M, origin));
         }
@@ -355,6 +378,15 @@ pub(crate) fn crossing_guide(from: Vec2, before: Vec2, center: Vec2, next: &[Vec
         out.push(to);
     }
     out
+}
+
+/// 안내선 끝과 같은 점은 건너뛰며 점들을 잇는다(길이 0 구간이 생기지 않게).
+fn extend_guide(guide: &mut Vec<Vec2>, points: impl IntoIterator<Item = Vec2>) {
+    for p in points {
+        if guide.last().is_none_or(|last| last.distance(p) > 1.0e-4) {
+            guide.push(p);
+        }
+    }
 }
 
 /// 교차로 하나의 생성 결과.
@@ -470,9 +502,30 @@ pub fn build_route_course_detailed(
         arc_step_deg: road_geom::ARC_STEP_DEG,
     };
 
+    // 회전교차로: 원형 way 구간마다 원형 차로·입구를 만든다. 구간 안의 노드는 일반 교차로로 만들지 않는다.
+    let spans = roundabout::ring_spans(&graph, route);
+    let mut rings: BTreeMap<usize, (usize, roundabout::RoundaboutBuild)> = BTreeMap::new();
+    for &(entry, exit) in &spans {
+        let build =
+            roundabout::build_roundabout(&graph, route, (entry, exit), origin, &spec, settings)
+                .map_err(|message| {
+                    if entry == 0 || exit + 1 >= route.len() {
+                        BuildFailure::from(message)
+                    } else {
+                        BuildFailure::at(route[entry], message)
+                    }
+                })?;
+        rings.insert(entry, (exit, build));
+    }
+    let in_ring = |i: usize| spans.iter().any(|&(a, b)| a <= i && i <= b);
+    // 회전교차로 진출 위치 → 진입 위치.
+    let ring_by_exit: BTreeMap<usize, usize> = rings
+        .iter()
+        .map(|(&entry, (exit, _))| (*exit, entry))
+        .collect();
     // 교차로마다 면·모서리·곁가지를 만든다.
     let junction_indices: Vec<usize> = (1..route.len())
-        .filter(|&i| graph.is_junction(route[i]))
+        .filter(|&i| graph.is_junction(route[i]) && !in_ring(i))
         .collect();
     let mut builds: BTreeMap<usize, JunctionBuild> = BTreeMap::new();
     let mut simplified: Vec<usize> = Vec::new();
@@ -504,11 +557,14 @@ pub fn build_route_course_detailed(
     }
 
     // 경로 조각: 시작·교차로·끝으로 나눈다. 단순화한 교차로는 조각 안의 보통 노드다.
-    let mut breaks = vec![0];
-    breaks.extend(builds.keys().copied());
-    if *breaks.last().unwrap() != route.len() - 1 {
-        breaks.push(route.len() - 1);
-    }
+    let mut breaks: Vec<usize> = std::iter::once(0)
+        .chain(builds.keys().copied())
+        .chain(rings.iter().flat_map(|(&entry, (exit, _))| [entry, *exit]))
+        .chain(std::iter::once(route.len() - 1))
+        .collect::<BTreeSet<usize>>()
+        .into_iter()
+        .collect();
+    breaks.dedup();
     let mut strips: Vec<Strip> = Vec::new();
     let mut colliders: Vec<Collider> = Vec::new();
     let mut areas: Vec<Area> = Vec::new();
@@ -517,16 +573,53 @@ pub fn build_route_course_detailed(
     let zones: BTreeMap<usize, (Vec2, f32)> = builds
         .iter()
         .map(|(&i, build)| (i, (build.area.center, build.contact_radius_m)))
+        .chain(
+            rings
+                .iter()
+                .map(|(&entry, (_, ring))| (entry, (ring.center, ring.zone_radius_m))),
+        )
         .collect();
+    // 회전교차로 경계(진입·진출 위치)이면 그 회전교차로의 진입 위치(접합 범위 키).
+    let ring_key = |k: usize| {
+        if rings.contains_key(&k) {
+            Some(k)
+        } else {
+            ring_by_exit.get(&k).copied()
+        }
+    };
     let mut guide: Vec<Vec2> = Vec::new();
     let mut crossings = Vec::new();
     let mut first_piece: Option<Vec<Vec2>> = None;
     let mut last_piece: Vec<Vec2> = Vec::new();
     for pair in breaks.windows(2) {
         let (a, b) = (pair[0], pair[1]);
+        // 회전교차로 구간: 도로 조각 대신 원형 차로 안내선과 회전 안내를 넣는다.
+        if let Some((exit, ring)) = rings.get(&a)
+            && *exit == b
+        {
+            let first = guide.len().saturating_sub(1);
+            extend_guide(&mut guide, ring.guide.iter().copied());
+            crossings.push(Crossing {
+                first,
+                last: guide.len() - 1,
+                center: ring.center,
+                entry: ring.entry_dir,
+                exit: ring.exit_dir,
+                roundabout_exit: Some(ring.exit_number),
+            });
+            continue;
+        }
         let points: Vec<Vec2> = route[a..=b].iter().map(|&id| at(id)).collect();
-        let start_cut = builds.get(&a).map_or(0.0, |j| j.cut[&route[a + 1]]);
-        let end_cut = builds.get(&b).map_or(0.0, |j| j.cut[&route[b - 1]]);
+        let start_cut = match (builds.get(&a), ring_by_exit.get(&a)) {
+            (Some(j), _) => j.cut[&route[a + 1]],
+            (None, Some(entry)) => rings[entry].1.exit_cut_m,
+            (None, None) => 0.0,
+        };
+        let end_cut = match (builds.get(&b), rings.get(&b)) {
+            (Some(j), _) => j.cut[&route[b - 1]],
+            (None, Some((_, ring))) => ring.entry_cut_m,
+            (None, None) => 0.0,
+        };
         // 교차로 사이가 모자라면 뒤쪽(없으면 앞쪽) 교차로를 원인으로 본다.
         let trimmed = trim(&points, start_cut, end_cut).map_err(|message| {
             match [b, a].into_iter().find(|k| builds.contains_key(k)) {
@@ -534,7 +627,10 @@ pub fn build_route_course_detailed(
                 None => message.into(),
             }
         })?;
-        let walls = [!builds.contains_key(&a), !builds.contains_key(&b)];
+        let walls = [
+            !builds.contains_key(&a) && ring_key(a).is_none(),
+            !builds.contains_key(&b) && ring_key(b).is_none(),
+        ];
         // 단순화한 교차로가 든 조각을 만들 수 없으면 그 교차로를 원인으로 본다.
         let piece = map::road_piece(&trimmed, &spec, walls).map_err(|message| match simplified
             .iter()
@@ -556,10 +652,11 @@ pub fn build_route_course_detailed(
                 center,
                 entry: from - before,
                 exit: piece.centerline[1] - piece.centerline[0],
+                roundabout_exit: None,
             });
             guide.extend(piece.centerline[1..].iter().copied());
         } else {
-            guide.extend(piece.centerline.iter().copied());
+            extend_guide(&mut guide, piece.centerline.iter().copied());
         }
         if first_piece.is_none() {
             first_piece = Some(piece.centerline.clone());
@@ -568,6 +665,7 @@ pub fn build_route_course_detailed(
         let attached: BTreeSet<usize> = [a, b]
             .into_iter()
             .filter(|k| builds.contains_key(k))
+            .chain([a, b].into_iter().filter_map(ring_key))
             .collect();
         outlines.push(Outline {
             polygon: piece.outline,
@@ -575,6 +673,27 @@ pub fn build_route_course_detailed(
         });
         strips.extend(piece.strips);
         colliders.extend(piece.colliders);
+    }
+    let ring_count = rings.len();
+    for (entry, (_, ring)) in rings {
+        let attached: BTreeSet<usize> = [entry].into_iter().collect();
+        for polygon in ring.outlines {
+            outlines.push(Outline {
+                polygon,
+                attached: attached.clone(),
+            });
+        }
+        for stub in ring.stubs {
+            outlines.push(Outline {
+                polygon: stub.outline,
+                attached: attached.clone(),
+            });
+            strips.extend(stub.strips);
+            colliders.extend(stub.colliders);
+        }
+        strips.extend(ring.strips);
+        areas.extend(ring.areas);
+        colliders.extend(ring.colliders);
     }
     let mut junction_ids = Vec::new();
     for (i, build) in builds {
@@ -598,6 +717,9 @@ pub fn build_route_course_detailed(
     check_outline_overlaps(&outlines, &zones)?;
     let start = map::start_pose(&first_piece.unwrap())?;
     let mut notices = notices;
+    if ring_count > 0 {
+        notices.push(format!("Built {ring_count} roundabout(s)"));
+    }
     if !simplified.is_empty() {
         notices.push(format!(
             "Simplified {} intersection(s): side roads with unsupported shapes are not drawn",
@@ -1148,6 +1270,93 @@ mod tests {
         let error = build_route_course("conflict", &ways, &allowed(), &[1, 10, 3], 4.0, Vec::new())
             .unwrap_err();
         assert!(error.contains("conflicting"), "{error}");
+    }
+
+    /// 합성 회전교차로: 반지름 18 m 고리(24개 노드, 북쪽이 위인 지도에서 반시계 통행)에 동·북·서·남 4갈래 팔.
+    ///
+    /// 반환값은 (way 목록, 고리 노드 ID(각도 순서, 0번이 동쪽), 팔 바깥 끝 노드 ID(동·북·서·남)).
+    fn roundabout_fixture() -> (Vec<fixtures::FixtureWay<'static>>, Vec<u64>, [u64; 4]) {
+        const RING: &[(&str, &str)] = &[("junction", "roundabout")];
+        let ring: Vec<u64> = (0..24).map(|k| 1000 + k).collect();
+        let at = |k: usize, r: f64| {
+            let angle = (k as f64 * 15.0).to_radians();
+            (r * angle.cos(), r * angle.sin())
+        };
+        let mut nodes: Vec<(u64, f64, f64)> = ring
+            .iter()
+            .enumerate()
+            .map(|(k, &id)| {
+                let (x, y) = at(k, 18.0);
+                (id, x, y)
+            })
+            .collect();
+        nodes.push(nodes[0]);
+        let mut ways = vec![(300, "service", RING, nodes)];
+        let outer = [2000, 2001, 2002, 2003];
+        for (arm, &end) in outer.iter().enumerate() {
+            let k = arm * 6;
+            let (x, y) = at(k, 18.0);
+            let (ox, oy) = at(k, 90.0);
+            ways.push((
+                310 + arm as u64,
+                "service",
+                &[],
+                vec![(ring[k], x, y), (end, ox, oy)],
+            ));
+        }
+        (ways, ring, outer)
+    }
+
+    /// 회전교차로를 첫째·둘째·셋째 출구로 지나는 경로가 원형 차로로 만들어지고 연석에 닿지 않고 달린다.
+    #[test]
+    fn synthetic_roundabout_exits_are_drivable() {
+        let (fixture, ring, outer) = roundabout_fixture();
+        let ways = parse(fixture);
+        // 남쪽(고리 18번)에서 들어가 반시계로 돈다. 동쪽(24 = 0번)·북쪽(6번)·서쪽(12번) 출구.
+        for (name, exit_k, exit_arm, number) in [
+            ("first", 24, 0, 1),
+            ("second", 30, 1, 2),
+            ("third", 36, 2, 3),
+        ] {
+            let mut route = vec![outer[3]];
+            route.extend((18..=exit_k).map(|k| ring[k % 24]));
+            route.push(outer[exit_arm]);
+            let built = build_route_course(name, &ways, &allowed(), &route, 4.0, Vec::new())
+                .unwrap_or_else(|error| panic!("{name}: {error}"));
+            assert!(built.junctions.is_empty(), "{name}: {:?}", built.junctions);
+            assert!(
+                built
+                    .course
+                    .notices
+                    .iter()
+                    .any(|n| n.contains("roundabout")),
+                "{name}: {:?}",
+                built.course.notices
+            );
+            let result = follow_path(&built.course, &built.guide, 4.0);
+            assert_eq!(result.impacts, 0, "{name}: {result:?}");
+            assert!(result.remaining_m < 12.5, "{name}: {result:?}");
+            assert!(result.max_offset_m < 1.2, "{name}: {result:?}");
+            assert_eq!(built.course.route_guidance.turns.len(), 1, "{name}");
+            assert_eq!(
+                built.course.route_guidance.turns[0].kind,
+                crate::world::route_guidance::TurnKind::Roundabout { exit: number },
+                "{name}"
+            );
+        }
+    }
+
+    /// 출발 핀이 원형 차로 위면 이유를 알려 주고 거부한다.
+    #[test]
+    fn route_starting_on_roundabout_is_rejected() {
+        let (fixture, ring, outer) = roundabout_fixture();
+        let ways = parse(fixture);
+        let route = [
+            ring[19], ring[20], ring[21], ring[22], ring[23], ring[0], outer[0],
+        ];
+        let error = build_route_course("ring-start", &ways, &allowed(), &route, 4.0, Vec::new())
+            .unwrap_err();
+        assert!(error.contains("roundabout"), "{error}");
     }
 
     /// 4-8: 경로에 없는 일방통행 팔은 거부하지 않고 곁가지로 만든다.

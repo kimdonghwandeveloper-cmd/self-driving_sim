@@ -22,6 +22,10 @@ pub enum TurnKind {
     Left,
     Right,
     UTurn,
+    /// 회전교차로. `exit`는 진입 뒤 나갈 수 있는 출구를 차례로 센 진출 출구 번호(1부터).
+    Roundabout {
+        exit: u8,
+    },
 }
 
 /// 교차로 통과 구간과 연결된 도로의 진행 방향. 인덱스는 확정 안내선 기준이다.
@@ -31,6 +35,8 @@ pub(crate) struct Crossing {
     pub center: Vec2,
     pub entry: Vec2,
     pub exit: Vec2,
+    /// 회전교차로면 진출 출구 번호(1부터).
+    pub roundabout_exit: Option<u8>,
 }
 
 impl RouteGuidance {
@@ -56,7 +62,10 @@ impl RouteGuidance {
                 RouteTurn {
                     point: points[index],
                     distance_m: distances_m[index],
-                    kind: turn_kind(crossing.entry, crossing.exit),
+                    kind: crossing.roundabout_exit.map_or_else(
+                        || turn_kind(crossing.entry, crossing.exit),
+                        |exit| TurnKind::Roundabout { exit },
+                    ),
                 }
             })
             .collect();
@@ -108,6 +117,7 @@ mod tests {
                 center: Vec2::ZERO,
                 entry: -Vec2::X,
                 exit: Vec2::Y,
+                roundabout_exit: None,
             }],
         );
         assert_eq!(guide.distances_m, [0.0, 1.0, 2.0, 3.0]);
