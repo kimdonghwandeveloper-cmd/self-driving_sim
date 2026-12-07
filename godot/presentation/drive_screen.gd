@@ -7,6 +7,7 @@ const RouteOverlay = preload("res://presentation/route_overlay.gd")
 const Visual = preload("res://presentation/vehicle_visual.gd")
 const Rig = preload("res://presentation/camera_rig.gd")
 const Dashboard = preload("res://presentation/drive_dashboard.gd")
+const ArrivalPanel = preload("res://presentation/arrival_panel.gd")
 ## GLB의 미터 원점을 공유하는 여수 고정 코스. 저장 경로는 시작점이 달라 이 배경을 쓰지 않는다.
 const YEOSU_COURSE := "map:testdata/yeosu-expo/course.toml"
 const YEOSU_ELEVATION_COURSE := "map:testdata/yeosu-expo/elevation-course.toml"
@@ -61,7 +62,17 @@ const SCENARIO_HELP := {
 const SCENARIO_MESSAGE_COLOR := Color("ffd27a")
 ## 보행자 대체 객체(5-4) 색. 노면·장애물과 구분되는 주황.
 const HAZARD_COLOR := Color("ff7a1a")
+## 같은 코스를 다시 달리기를 요청한다(도착 결과 창).
+signal restart_requested(course: String)
+## 지도에서 다른 경로 고르기를 요청한다(도착 결과 창).
+signal map_requested
+## 메인 메뉴로 돌아가기를 요청한다(도착 결과 창).
+signal menu_requested
 var vehicle: Node3D
+## 지금 달리는 코스 선택 문자열.
+var current_course := ""
+## 목표 도달 때 띄우는 결과 창.
+var arrival_panel: PanelContainer
 var rig: Node3D
 ## 차체 외관·실내(서스펜션 움직임을 받는다, 2-8).
 var visual: Node3D
@@ -102,12 +113,15 @@ var route_overlay: RouteOverlay
 func start(course_name: String, force_preview: bool = false) -> void:
 	_environment()
 	is_preview = force_preview or not ClassDB.class_exists("SimVehicle")
+	current_course = course_name
 	vehicle = _make_vehicle(course_name)
 	if not is_preview and course_name.begins_with("map:") and not bool(vehicle.call("is_ready")):
 		fallback_notice = FALLBACK_NOTICE % str(vehicle.call("last_error"))
 		vehicle.free()
 		vehicle = _make_vehicle(FALLBACK_COURSE)
 	_ui()
+	if vehicle.has_signal("goal_reached"):
+		vehicle.connect("goal_reached", _on_goal_reached)
 	if not bool(vehicle.call("is_ready")):
 		_fail(str(vehicle.call("last_error")))
 		return
@@ -339,6 +353,11 @@ func _ui() -> void:
 		label.add_theme_constant_override("shadow_offset_y", 1)
 	warnings_label.add_theme_color_override("font_color", Color("ffd27a"))
 	scenario_message.add_theme_color_override("font_color", SCENARIO_MESSAGE_COLOR)
+	arrival_panel = ArrivalPanel.new()
+	overlay.add_child(arrival_panel)
+	arrival_panel.restart_requested.connect(func(): restart_requested.emit(current_course))
+	arrival_panel.map_requested.connect(map_requested.emit)
+	arrival_panel.menu_requested.connect(menu_requested.emit)
 
 ## 읽기 함수만 호출해 주행 상태를 표시한다.
 func _process(_delta: float) -> void:
@@ -508,6 +527,20 @@ static func _movement(speed_mps: float) -> String:
 	if absf(speed_mps) < MOVING_THRESHOLD_MPS:
 		return "정지"
 	return "전진" if speed_mps > 0.0 else "후진"
+
+## 경로 코스 목표 도달 신호(`SimVehicle.goal_reached`)를 받아 차량을 멈추고 결과 창을 띄운다. 교육 시나리오는 자체 결과를 쓴다.
+func _on_goal_reached(elapsed_s: float, avg_cte_m: float, max_cte_m: float, impacts: int) -> void:
+	if _has_scenario() or not is_instance_valid(arrival_panel):
+		return
+	var metrics: Dictionary = vehicle.call("evaluation_metrics")
+	vehicle.set_physics_process(false)
+	arrival_panel.show_result({
+		"elapsed_s": elapsed_s,
+		"distance_m": float(metrics.get("distance_m", 0.0)),
+		"avg_cte_m": avg_cte_m,
+		"max_cte_m": max_cte_m,
+		"impacts": impacts,
+	})
 
 ## 시나리오·노면 안내 전환과 미리보기 키를 처리한다. 주행 입력은 만들지 않는다.
 func _unhandled_key_input(event: InputEvent) -> void:

@@ -42,6 +42,9 @@ func _show_drive(course: String) -> void:
 	back_button.show()
 	screen = Drive.instantiate()
 	add_child(screen)
+	screen.restart_requested.connect(_show_drive)
+	screen.map_requested.connect(_show_map)
+	screen.menu_requested.connect(_show_menu)
 	screen.start(course)
 
 ## 외부 요청을 하지 않는 지도 화면을 연다.
