@@ -624,6 +624,8 @@ pub(super) struct RoundaboutBuild {
     pub entry_dir: Vec2,
     /// 나가는 방향(진출 팔을 따라 바깥쪽).
     pub exit_dir: Vec2,
+    /// 진입 뒤 나갈 수 있는 출구를 차례로 센 진출 출구 번호(1부터).
+    pub exit_number: u8,
 }
 
 /// 경로 `route`의 원형 구간 `(entry, exit)`(경로 위치)으로 회전교차로를 만든다.
@@ -847,6 +849,27 @@ pub(super) fn build_roundabout(
     }
     areas.extend(merged_areas);
     outlines.extend(merged_outlines);
+    // 출구 번호: 진입 다음 고리 노드부터 진출 노드까지, 고리에서 나가는 방향으로 다닐 수 있는 팔을 센다.
+    let can_leave = |node: u64, neighbor: u64, way: &OsmGraphWay| {
+        let at = |id: u64| way.nodes.iter().position(|n| n.id == id);
+        let forward = at(neighbor) > at(node);
+        match super::travel(way) {
+            super::Travel::Both => true,
+            super::Travel::Forward => forward,
+            super::Travel::Backward => !forward,
+            super::Travel::Closed => false,
+        }
+    };
+    let exit_number = route[entry + 1..=exit]
+        .iter()
+        .map(|&node| {
+            graph.adjacent[&node]
+                .iter()
+                .filter(|&&(neighbor, way)| !is_ring_way(way) && can_leave(node, neighbor, way))
+                .count()
+        })
+        .sum::<usize>()
+        .clamp(1, u8::MAX as usize) as u8;
     Ok(RoundaboutBuild {
         center,
         zone_radius_m,
@@ -862,6 +885,7 @@ pub(super) fn build_roundabout(
             .map_or(Vec2::ZERO, |(_, d)| d),
         exit_dir: road_geom::point_at_distance(&exit_points, exit_cut_m)
             .map_or(Vec2::ZERO, |(_, d)| d),
+        exit_number,
     })
 }
 

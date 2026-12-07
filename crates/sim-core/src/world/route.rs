@@ -605,6 +605,7 @@ pub fn build_route_course_detailed(
                 center: ring.center,
                 entry: ring.entry_dir,
                 exit: ring.exit_dir,
+                roundabout_exit: Some(ring.exit_number),
             });
             continue;
         }
@@ -651,6 +652,7 @@ pub fn build_route_course_detailed(
                 center,
                 entry: from - before,
                 exit: piece.centerline[1] - piece.centerline[0],
+                roundabout_exit: None,
             });
             guide.extend(piece.centerline[1..].iter().copied());
         } else {
@@ -1311,7 +1313,11 @@ mod tests {
         let (fixture, ring, outer) = roundabout_fixture();
         let ways = parse(fixture);
         // 남쪽(고리 18번)에서 들어가 반시계로 돈다. 동쪽(24 = 0번)·북쪽(6번)·서쪽(12번) 출구.
-        for (name, exit_k, exit_arm) in [("first", 24, 0), ("second", 30, 1), ("third", 36, 2)] {
+        for (name, exit_k, exit_arm, number) in [
+            ("first", 24, 0, 1),
+            ("second", 30, 1, 2),
+            ("third", 36, 2, 3),
+        ] {
             let mut route = vec![outer[3]];
             route.extend((18..=exit_k).map(|k| ring[k % 24]));
             route.push(outer[exit_arm]);
@@ -1332,6 +1338,11 @@ mod tests {
             assert!(result.remaining_m < 12.5, "{name}: {result:?}");
             assert!(result.max_offset_m < 1.2, "{name}: {result:?}");
             assert_eq!(built.course.route_guidance.turns.len(), 1, "{name}");
+            assert_eq!(
+                built.course.route_guidance.turns[0].kind,
+                crate::world::route_guidance::TurnKind::Roundabout { exit: number },
+                "{name}"
+            );
         }
     }
 

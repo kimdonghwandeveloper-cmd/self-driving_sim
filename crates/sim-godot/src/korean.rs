@@ -55,6 +55,9 @@ pub fn course_notice(notice: &str) -> String {
         }
         _ => {}
     }
+    if let Some(count) = between(notice, "Built ", " roundabout(s)") {
+        return format!("회전교차로 {count}곳을 원형 차로로 만들었습니다(형상은 임시값)");
+    }
     if let Some(count) = between(
         notice,
         "Simplified ",
@@ -437,6 +440,10 @@ mod tests {
     #[test]
     fn course_notices_translate_except_attribution() {
         assert_eq!(course_notice(OSM_ATTRIBUTION), OSM_ATTRIBUTION);
+        assert_eq!(
+            course_notice("Built 1 roundabout(s)"),
+            "회전교차로 1곳을 원형 차로로 만들었습니다(형상은 임시값)"
+        );
         assert_eq!(
             course_notice("Road width 4.0 m is a temporary value (default)"),
             "도로 폭 4.0 m는 임시값입니다(default)"

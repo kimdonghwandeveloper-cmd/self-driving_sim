@@ -66,6 +66,7 @@ fn turn_kind(kind: TurnKind) -> &'static str {
         TurnKind::Left => "left",
         TurnKind::Right => "right",
         TurnKind::UTurn => "u_turn",
+        TurnKind::Roundabout { .. } => "roundabout",
     }
 }
 
@@ -153,6 +154,10 @@ pub fn course_dict(course: &CourseDef) -> VarDictionary {
                 "position" => ground(turn.point),
                 "distance_m" => turn.distance_m,
                 "kind" => turn_kind(turn.kind),
+                "exit" => match turn.kind {
+                    TurnKind::Roundabout { exit } => i64::from(exit),
+                    _ => 0,
+                },
             }
             .to_variant()
         })
