@@ -1,5 +1,5 @@
 ﻿extends SceneTree
-## 실제 메뉴에서 여수 코스를 열어 배경과 기존 주행 세션이 함께 동작하는지 확인한다.
+## 메뉴에 여수 코스가 없는지 확인하고, 주행 화면으로 여수 코스를 직접 열어 배경과 기존 주행 세션이 함께 동작하는지 확인한다.
 
 const Main = preload("res://main.tscn")
 const Drive = preload("res://presentation/drive_screen.gd")
@@ -16,12 +16,10 @@ func _run() -> void:
 	var app := Main.instantiate()
 	root.add_child(app)
 	var menu: Control = app.screen
-	var index: int = menu.course_names.find(Drive.YEOSU_COURSE)
-	if index < 0:
-		_finish(false, "여수 코스가 메뉴에 없습니다.")
+	if menu.course_names.has(Drive.YEOSU_COURSE):
+		_finish(false, "메뉴에서 뺀 여수 코스가 다시 보입니다.")
 		return
-	menu.courses.select(index)
-	menu._open_course()
+	app._show_drive(Drive.YEOSU_COURSE)
 	var drive: Node3D = app.screen
 	if not drive.failure.is_empty() or not drive.fallback_notice.is_empty():
 		_finish(false, "여수 코스 초기화 실패: " + drive.failure + drive.fallback_notice)

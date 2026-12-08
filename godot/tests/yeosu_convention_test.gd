@@ -16,12 +16,10 @@ func _run() -> void:
 	for key: String in Drive.CONVENTION_COURSES:
 		app._show_menu()
 		var course := Drive.CONVENTION_PREFIX + key + ".toml"
-		var index: int = app.screen.course_names.find(course)
-		if index < 0:
-			_fail(key + " missing from menu")
+		if app.screen.course_names.has(course):
+			_fail(key + " is still listed in the menu")
 			return
-		app.screen.courses.select(index)
-		app.screen._open_course()
+		app._show_drive(course)
 		var drive: Node3D = app.screen
 		if not drive.failure.is_empty() or not drive.fallback_notice.is_empty():
 			_fail(key + ": " + drive.failure + drive.fallback_notice)

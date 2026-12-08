@@ -1,7 +1,6 @@
 extends Control
 ## 코스 선택·지도·도움말을 제공하는 반응형 메뉴. 물리 상태는 생성하지 않는다.
 
-const DriveScreen = preload("res://presentation/drive_screen.gd")
 signal drive_requested(course: String)
 signal map_requested
 signal quit_requested
@@ -143,15 +142,10 @@ func _toggle_settings() -> void:
 
 
 ## 기본 코스 뒤에 저장소 코스·저장 경로·시나리오를 중복 없이 등록한다.
+## 여수 엑스포·컨벤션 고정 코스는 메뉴에서 뺐다(자료는 시험·배포 검사용으로 저장소에 남아 있다).
 func _populate_courses() -> void:
 	_add_course("개발 코스 · Training", "training")
 	_add_course("차량 보정 코스 · Calibration", "calibration")
-	if ClassDB.class_exists("SimVehicle"):
-		_add_course("여수 엑스포 · OSM 배경", DriveScreen.YEOSU_COURSE)
-		_add_course("여수 엑스포 · 오르막·내리막", DriveScreen.YEOSU_ELEVATION_COURSE)
-		_add_course("여수 엑스포 · 내 맵 도로", DriveScreen.YEOSU_CUSTOM_ROADS_COURSE)
-		for key: String in DriveScreen.CONVENTION_COURSES:
-			_add_course("여수 컨벤션 · " + DriveScreen.CONVENTION_COURSES[key], DriveScreen.CONVENTION_PREFIX + key + ".toml")
 	if ClassDB.class_exists("SimCourse"):
 		for file in ClassDB.class_call_static("SimCourse", "course_files"):
 			var label := "지도: " + str(file.label)
