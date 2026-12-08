@@ -9,6 +9,7 @@ use godot::prelude::*;
 use sim_core::vehicle::GroundRect;
 use sim_core::world::course::{ColliderKind, CourseDef, CourseId, MarkingKind, StripKind};
 use sim_core::world::map_patch::{PATCH_DIR, PatchAudience};
+use sim_core::world::route_guidance::TurnKind;
 use sim_core::world::{course_files, map};
 
 use crate::paths::{repo_path, repo_root, resolve_user_path};
@@ -55,6 +56,17 @@ fn collider_kind(kind: ColliderKind) -> &'static str {
         ColliderKind::Wall => "wall",
         ColliderKind::Barrier => "barrier",
         ColliderKind::Obstacle => "obstacle",
+    }
+}
+
+/// HUD와 미니맵이 공통으로 사용하는 회전 종류의 계약 이름을 반환한다.
+fn turn_kind(kind: TurnKind) -> &'static str {
+    match kind {
+        TurnKind::Straight => "straight",
+        TurnKind::Left => "left",
+        TurnKind::Right => "right",
+        TurnKind::UTurn => "u_turn",
+        TurnKind::Roundabout { .. } => "roundabout",
     }
 }
 
@@ -132,6 +144,24 @@ pub fn course_dict(course: &CourseDef) -> VarDictionary {
             .to_variant()
         })
         .collect();
+    let guidance = &course.route_guidance;
+    let distances: PackedFloat32Array = guidance.distances_m.iter().copied().collect();
+    let turns: VarArray = guidance
+        .turns
+        .iter()
+        .map(|turn| {
+            vdict! {
+                "position" => ground(turn.point),
+                "distance_m" => turn.distance_m,
+                "kind" => turn_kind(turn.kind),
+                "exit" => match turn.kind {
+                    TurnKind::Roundabout { exit } => i64::from(exit),
+                    _ => 0,
+                },
+            }
+            .to_variant()
+        })
+        .collect();
     vdict! {
         "ok" => true,
         "error" => "",
@@ -151,6 +181,11 @@ pub fn course_dict(course: &CourseDef) -> VarDictionary {
         "markings" => &markings,
         "colliders" => &colliders,
         "buildings" => &buildings,
+        "route" => &vdict! {
+            "points" => &ground_points(&guidance.points),
+            "distances_m" => &distances,
+        },
+        "turns" => &turns,
     }
 }
 
