@@ -465,7 +465,7 @@ func _update_scenario(status: Dictionary) -> void:
 	scenario_buttons["pause"].disabled = phase != "running"
 	scenario_buttons["end"].disabled = phase == "finished"
 
-## 보행자 대체 객체 목록(`SimVehicle.scenario_hazards`)대로 주황 기둥(몸)과 공(머리)을 놓고, 목록에 없는 것은 숨긴다.
+## 보행자가 실제로 걸은 거리로 팔다리를 움직인다. 일시정지 중에는 자세도 그대로다.
 func _update_hazards(hazards: Array) -> void:
 	var seen := {}
 	for hazard: Dictionary in hazards:
@@ -477,34 +477,58 @@ func _update_hazards(hazards: Array) -> void:
 		var node: Node3D = hazard_nodes[id]
 		node.position = hazard.get("position", Vector3.ZERO)
 		node.rotation = Vector3(0.0, float(hazard.get("heading_rad", 0.0)), 0.0)
+		var swing := 0.52 * sin(float(hazard.stride_m) * TAU / 1.35)
+		node.get_node("LeftLeg").rotation.x = swing
+		node.get_node("RightLeg").rotation.x = -swing
+		node.get_node("LeftArm").rotation.x = -swing
+		node.get_node("RightArm").rotation.x = swing
 		node.visible = true
 	for id in hazard_nodes:
 		if not seen.has(id):
 			hazard_nodes[id].visible = false
 
-## 바닥 크기(x, z)와 높이(y)가 `size`인 사람 모양 대체 객체(몸 상자 + 머리 공)를 만든다. 원점은 바닥 가운데다.
+## 보행자 충돌 범위 안에 머리·상의와 어깨·골반에서 회전하는 팔다리를 배치한다.
 static func _make_hazard(size: Vector3) -> Node3D:
 	var root := Node3D.new()
 	root.name = "Hazard"
 	var material := StandardMaterial3D.new()
 	material.albedo_color = HAZARD_COLOR
-	var head_d := minf(size.x, size.z) * 0.8
+	var head_d := size.y * 0.17
 	var body := MeshInstance3D.new()
 	var box := BoxMesh.new()
-	box.size = Vector3(size.x, size.y - head_d, size.z)
+	box.size = Vector3(size.x * 0.65, size.y * 0.39, size.z * 0.48)
 	body.mesh = box
 	body.material_override = material
-	body.position.y = (size.y - head_d) / 2.0
+	body.position.y = size.y * 0.64
 	root.add_child(body)
 	var head := MeshInstance3D.new()
 	var sphere := SphereMesh.new()
 	sphere.radius = head_d / 2.0
 	sphere.height = head_d
 	head.mesh = sphere
-	head.material_override = material
+	head.material_override = CourseMesh.material(Color("c98e69"))
 	head.position.y = size.y - head_d / 2.0
 	root.add_child(head)
+	var trousers := CourseMesh.material(Color("394a65"))
+	for side in [-1, 1]:
+		var prefix := "Left" if side < 0 else "Right"
+		_add_limb(root, prefix + "Leg", Vector3(side * size.x * 0.18, size.y * 0.45, 0), Vector3(size.x * 0.27, size.y * 0.45, size.z * 0.35), trousers)
+		_add_limb(root, prefix + "Arm", Vector3(side * size.x * 0.42, size.y * 0.8, 0), Vector3(size.x * 0.16, size.y * 0.34, size.z * 0.24), material)
 	return root
+
+## 관절을 기준으로 아래로 뻗은 팔 또는 다리를 하나 만든다.
+static func _add_limb(parent: Node3D, limb_name: String, joint: Vector3, dimensions: Vector3, paint: Material) -> void:
+	var pivot := Node3D.new()
+	pivot.name = limb_name
+	parent.add_child(pivot)
+	pivot.position = joint
+	var part := MeshInstance3D.new()
+	var shape := BoxMesh.new()
+	shape.size = dimensions
+	part.mesh = shape
+	part.material_override = paint
+	part.position.y = -dimensions.y * 0.5
+	pivot.add_child(part)
 
 ## 시나리오 차량이 준비됐는지 반환한다.
 func _has_scenario() -> bool:

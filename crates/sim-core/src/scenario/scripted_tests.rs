@@ -334,6 +334,11 @@ fn scenario_b_records_cone_contact() {
 /// 시나리오 C 스크립트: 등장을 보면 `reaction_ticks` 뒤 제동해 멈추고, 보행자가 사라지면 다시 가서 정차한다.
 /// `reaction_ticks`가 `None`이면 제동하지 않고 그대로 간다.
 fn run_c(reaction_ticks: Option<u64>) -> ScenarioRun {
+    run_c_at_speed(reaction_ticks, 4.0)
+}
+
+/// 지정한 접근 속도로 횡단 지점에 접근해 같은 대응을 반복한다.
+fn run_c_at_speed(reaction_ticks: Option<u64>, cruise_mps: f32) -> ScenarioRun {
     let (mut run, mut drive) = start("scenario-c-hazard.toml");
     let straight = [Vec2::new(0.0, -50.0)];
     let mut once = Once(None);
@@ -363,9 +368,9 @@ fn run_c(reaction_ticks: Option<u64>) -> ScenarioRun {
                     brake: 1.0,
                     ..VehicleInput::default()
                 },
-                _ => follow(drive, &straight, None, 4.0),
+                _ => follow(drive, &straight, None, cruise_mps),
             },
-            _ if !run.visible_hazards().is_empty() => VehicleInput {
+            _ if run.visible_hazards().iter().any(|h| h.center.x > -3.9) => VehicleInput {
                 brake: 1.0,
                 ..VehicleInput::default()
             },
@@ -414,6 +419,28 @@ fn scenario_c_reaction_is_recorded_and_avoids_pedestrian() {
         })
         .expect("제동 시작 기록");
     assert!((reaction - 0.5).abs() < 0.02, "{reaction}");
+    assert!(
+        !run.records()
+            .iter()
+            .any(|r| matches!(r.kind, RecordKind::HarshBrake { .. }))
+    );
+    let pedestrian = run.visible_hazards().pop().unwrap();
+    assert_eq!(pedestrian.center, Vec2::new(-4.0, -26.0));
+    assert_eq!(pedestrian.stride_m, 0.0);
+}
+
+/// 저속에서도 무제동으로 통과하면 다른 장애물이 아닌 횡단 중인 보행자와 접촉해야 한다.
+#[test]
+fn slow_approaches_still_require_yielding() {
+    for kmh in [5.0, 8.0, 13.0] {
+        let run = run_c_at_speed(None, kmh / 3.6);
+        assert!(
+            run.records().iter().any(|r| matches!(
+                &r.kind, RecordKind::Collision { hazard: Some(id), .. } if id == "pedestrian"
+            )),
+            "{kmh} km/h"
+        );
+    }
 }
 
 /// 같은 입력으로 두 번 하면 위험이 같은 틱·같은 자리에 나오고 기록 전체가 같은지 확인한다(결정적 스크립트).

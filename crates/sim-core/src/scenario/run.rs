@@ -132,6 +132,8 @@ struct ActiveHazard {
 #[derive(Debug, Clone, PartialEq)]
 pub struct HazardView {
     pub id: String,
+    /// 보행 애니메이션용 이동 거리. 끝점에서 정지하면 0.
+    pub stride_m: f32,
     /// 중심 (x, z) m.
     pub center: Vec2,
     /// 진행 방향(rad, 0이면 -Z).
@@ -359,9 +361,15 @@ impl ScenarioRun {
             .iter()
             .filter_map(|active| {
                 let def = &self.def.hazards[active.def];
-                let (center, heading_rad) = def.pose_at(self.walked_m(active))?;
+                let walked = self.walked_m(active);
+                let (center, heading_rad) = def.pose_at(walked)?;
                 Some(HazardView {
                     id: def.id.clone(),
+                    stride_m: if center == Vec2::from(*def.path_m.last()?) {
+                        0.0
+                    } else {
+                        walked
+                    },
                     center,
                     heading_rad,
                     size_m: def.size_m,
@@ -546,6 +554,10 @@ impl ScenarioRun {
         if self.last_input.brake < limits.harsh_brake
             && input.brake >= limits.harsh_brake
             && speed_kmh >= limits.harsh_brake_kmh
+            && !self.hazards.iter().any(|h| {
+                limits.hazard_brake_grace_s > 0.0
+                    && (self.ticks - h.spawn_tick) as f32 * DT <= limits.hazard_brake_grace_s
+            })
         {
             self.record(RecordKind::HarshBrake {
                 value: input.brake,
@@ -663,6 +675,16 @@ impl ScenarioRun {
             Condition::Stopped {} => state.is_stopped(),
             Condition::SpeedAtLeast { kmh } => state.speed_mps().abs() * 3.6 >= *kmh,
             Condition::Travel { distance_m } => self.travel_m >= *distance_m,
+            Condition::CrossingApproach {
+                crossing_z_m,
+                lead_s,
+            } => {
+                let facing = drive.motion().heading_rad.cos();
+                let approach_speed = state.speed_mps() * facing;
+                let front_z = center.y - facing * VEHICLE_FOOTPRINT.length_m * 0.5;
+                let remaining = front_z - crossing_z_m;
+                approach_speed > 0.0 && remaining >= 0.0 && remaining <= approach_speed * lead_s
+            }
             Condition::Reach {
                 position_m,
                 radius_m,
