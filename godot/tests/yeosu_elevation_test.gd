@@ -41,7 +41,8 @@ func _run() -> void:
 	for vehicle in [elevated, flat]:
 		vehicle.call("send_command", "engine_toggle")
 		vehicle.call("send_command", "gear_drive")
-		vehicle.call("set_manual_input", 0.55, 0.0, 0.0)
+		# 앱 최대 가속도 2.0 m/s²에서 예전(1.0 × 0.55)과 같은 0.55 m/s²로 달려 오르막 안에 머문다.
+		vehicle.call("set_manual_input", 0.275, 0.0, 0.0)
 	for i in range(575):
 		await physics_frame
 		var height := float(elevated.call("road_height", elevated.position.x, elevated.position.z))
@@ -57,7 +58,7 @@ func _run() -> void:
 		await physics_frame
 	var top := elevated.position.y
 	elevated.call("send_command", "gear_reverse")
-	elevated.call("set_manual_input", 0.70, 0.0, 0.0)
+	elevated.call("set_manual_input", 0.35, 0.0, 0.0)
 	for i in range(640):
 		await physics_frame
 		if elevated.position.distance_to(start) < 3.0:
