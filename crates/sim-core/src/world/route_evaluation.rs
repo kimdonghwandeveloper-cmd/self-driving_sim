@@ -149,8 +149,12 @@ impl RouteDriveEvaluator {
         &self,
         cache: &std::path::Path,
     ) -> Result<Option<super::elevation::RoadElevation>, String> {
+        // 지형 높이를 경로를 따라 펴고 경사 상한을 적용한다(PLAN-terrain-layers B-1).
         self.elevation_origin
-            .map(|origin| super::elevation_tiles::load_profile(cache, origin, &self.guide))
+            .map(|origin| {
+                super::elevation_tiles::load_profile(cache, origin, &self.guide)
+                    .map(|elevation| elevation.with_grade_cap(&self.guide).0)
+            })
             .transpose()
     }
 

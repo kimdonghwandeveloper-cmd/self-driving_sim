@@ -332,6 +332,54 @@ pub fn fit_capped_profile(s: &[f32], h: &[f32], limit: f32, max_change_m: f32) -
     )
 }
 
+/// [`fit_capped_profile`]과 같은 조건(끝점 고정·이웃 경사 `limit` 이하·변경 `max_change_m` 이하)을 지키되,
+/// 기준 높이 `h`에 가장 가깝게 고친 프로파일을 만든다(주행용). 이미 조건을 지키는 점은 그대로 둔다.
+///
+/// 위·아래 포락선은 각각 이웃 경사 `limit`을 지키므로, `h`를 포락선 안으로 자른 뒤 앞뒤로 한 번씩 이웃 점과의
+/// 경사를 `limit` 안으로 자르면(포락선과의 교집합 안에서) 모든 조건을 지킨다. 불가능하면 `None`.
+pub fn fit_capped_nearest(s: &[f32], h: &[f32], limit: f32, max_change_m: f32) -> Option<Vec<f32>> {
+    let n = h.len();
+    let band = |i: usize| {
+        if i == 0 || i + 1 == n {
+            0.0
+        } else {
+            f64::from(max_change_m)
+        }
+    };
+    let limit = f64::from(limit);
+    let mut upper: Vec<f64> = (0..n).map(|i| f64::from(h[i]) + band(i)).collect();
+    let mut lower: Vec<f64> = (0..n).map(|i| f64::from(h[i]) - band(i)).collect();
+    for i in 1..n {
+        let rise = limit * f64::from(s[i] - s[i - 1]);
+        upper[i] = upper[i].min(upper[i - 1] + rise);
+        lower[i] = lower[i].max(lower[i - 1] - rise);
+    }
+    for i in (0..n.saturating_sub(1)).rev() {
+        let rise = limit * f64::from(s[i + 1] - s[i]);
+        upper[i] = upper[i].min(upper[i + 1] + rise);
+        lower[i] = lower[i].max(lower[i + 1] - rise);
+    }
+    if (0..n).any(|i| lower[i] > upper[i] + 1e-9) {
+        return None;
+    }
+    let mut p: Vec<f64> = (0..n)
+        .map(|i| f64::from(h[i]).clamp(lower[i], upper[i]))
+        .collect();
+    for i in 1..n {
+        let rise = limit * f64::from(s[i] - s[i - 1]);
+        p[i] = p[i]
+            .clamp(p[i - 1] - rise, p[i - 1] + rise)
+            .clamp(lower[i], upper[i]);
+    }
+    for i in (0..n.saturating_sub(1)).rev() {
+        let rise = limit * f64::from(s[i + 1] - s[i]);
+        p[i] = p[i]
+            .clamp(p[i + 1] - rise, p[i + 1] + rise)
+            .clamp(lower[i], upper[i]);
+    }
+    Some(p.into_iter().map(|v| v as f32).collect())
+}
+
 /// 프로파일 `p`의 (최대 이웃 경사, 기준 `h` 대비 최대 변경, 끝점 변경 최대)를 직접 계산한다(구성 결과 검사용).
 pub fn check_profile(s: &[f32], h: &[f32], p: &[f32]) -> (f32, f32, f32) {
     let grade = (1..p.len())
@@ -414,9 +462,20 @@ pub fn measure(
     let raw_grades = chord_grades(raw, &samples);
     let current_grades = chord_grades(current, &samples);
 
+    // 주행에 실제로 쓰는 경사 상한 적용 결과(`RoadElevation::with_grade_cap`).
+    let (capped, _) = current.clone().with_grade_cap(guide);
+    let capped_heights = centerline_heights(&capped, &samples);
+    let capped_grades = chord_grades(&capped, &samples);
     let mut variants = vec![
         variant_stats("원본 격자", &samples, &raw_grades, &raw_heights, &heights),
         variant_stats("현재 방식", &samples, &current_grades, &heights, &heights),
+        variant_stats(
+            "상한 적용(주행)",
+            &samples,
+            &capped_grades,
+            &capped_heights,
+            &heights,
+        ),
     ];
     let mut columns = Vec::new();
     for (label, source) in [("평활화", &heights), ("횡방향 중앙값+평활화", &lateral)] {
@@ -653,6 +712,29 @@ mod tests {
                 .iter()
                 .all(|g| (g - 0.08).abs() < 1e-5)
         );
+    }
+
+    /// 가까운 프로파일: 상한 안의 직선은 그대로, 거친 열은 세 조건을 지키고 원래 높이에 더 가깝다.
+    #[test]
+    fn nearest_capped_profile_keeps_gentle_points() {
+        let s: Vec<f32> = (0..101).map(|i| i as f32).collect();
+        let gentle: Vec<f32> = s.iter().map(|x| x * 0.10).collect();
+        assert_eq!(
+            fit_capped_nearest(&s, &gentle, GRADE_LIMIT, 3.0).unwrap(),
+            gentle
+        );
+        for seed in 1..=20 {
+            let (s, h) = rough_profile(seed, 200, 0.6);
+            let Some(mid) = fit_capped_profile(&s, &h, GRADE_LIMIT, 1e4) else {
+                continue;
+            };
+            let near = fit_capped_nearest(&s, &h, GRADE_LIMIT, 1e4).unwrap();
+            let (grade, _, ends) = check_profile(&s, &h, &near);
+            assert!(grade <= GRADE_LIMIT + 1e-4, "seed {seed}: grade {grade}");
+            assert!(ends <= 1e-4, "seed {seed}: ends moved {ends}");
+            let cost = |p: &[f32]| p.iter().zip(&h).map(|(a, b)| (a - b).abs()).sum::<f32>();
+            assert!(cost(&near) <= cost(&mid) + 1e-3, "seed {seed}");
+        }
     }
 
     #[test]
