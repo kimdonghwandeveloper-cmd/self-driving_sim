@@ -16,6 +16,11 @@
 //!   바꾸고 개수·크기·시간을 출력한다(PLAN 4-11, 네트워크 없음). `--clip`은 시험 자료용으로 범위만 넣는다.
 //! - `--osm-anchors <위도,경도;...> [--radius <m>]`: 전국 지도 자료에서 확인 좌표 주변 도로의 OSM way·node ID,
 //!   인접 노드 쌍, 거리, 허용 도로 묶음 번호를 출력한다(PLAN 4-11a 보정 조사표 2절, 파일을 쓰지 않음).
+//! - `--measure-grade <경로 TOML>... [--cache <고도 캐시>] [--csv-dir <폴더>]`: 저장 경로의 주행 경사를 현재 방식·평활화·
+//!   횡방향 중앙값 조합으로 측정해 최대·상위 1%·상한 초과 비율과 원인 진단, 끝점 고정·15% 상한·3 m 변경 한도
+//!   판정을 출력한다(경사 보정 1단계, 네트워크 없음).
+//! - `--sample-grade <목록> --out <폴더> [--cache <고도 캐시>] [--regions <폴더>] [--csv-dir <폴더>]`: 목록의 중심
+//!   좌표·방위각·거리로 전국 지도 자료에서 표본 경로를 만들어 저장하고 같은 측정을 한다. 고도 타일은 받는다(네트워크).
 //!
 //! 상대 경로(`cache/`, `config/`, `data/`)는 실행한 폴더 기준이므로 저장소 최상위에서 실행한다.
 
@@ -42,6 +47,12 @@ fn main() -> ExitCode {
             .position(|argument| argument == flag)
             .and_then(|index| args.get(index + 1))
     };
+    if args.iter().any(|argument| argument == "--sample-grade") {
+        return sample_grade_command(&args[1..]);
+    }
+    if args.iter().any(|argument| argument == "--measure-grade") {
+        return measure_grade_command(&args[1..]);
+    }
     if args.iter().any(|argument| argument == "--audit-korea-data") {
         return match (
             value_after("--audit-korea-data"),
@@ -324,7 +335,309 @@ const USAGE: &str = "usage: sim-tools --fetch-map <south,west,north,east> [--off
        sim-tools --korea-region <lat,lon>
        sim-tools --osm-anchors <lat,lon[;lat,lon...]> [--radius <m>]
        sim-tools --validate-map <course toml>
-       sim-tools --check-result <scenario result json>";
+       sim-tools --check-result <scenario result json>
+       sim-tools --measure-grade <route toml>... [--cache <elevation cache>] [--csv-dir <folder>]
+       sim-tools --sample-grade <list> --out <folder> [--cache <elevation cache>] [--regions <folder>] [--csv-dir <folder>]";
+
+/// 저장 경로들의 주행 경사를 방식별로 측정해 표로 출력한다. 고도 타일은 캐시만 쓰고 네트워크로 받지 않는다.
+/// `--csv-dir`를 주면 경로마다 표본별 값을 `<경로 이름>.grade.csv`로 쓴다.
+fn measure_grade_command(args: &[String]) -> ExitCode {
+    let mut routes = Vec::new();
+    let mut cache = PathBuf::from(sim_core::world::elevation_tiles::CACHE_DIR);
+    let mut csv_dir = None;
+    let mut rest = args.iter();
+    while let Some(argument) = rest.next() {
+        match argument.as_str() {
+            "--measure-grade" => {}
+            "--cache" => cache = rest.next().map(PathBuf::from).unwrap_or(cache),
+            "--csv-dir" => csv_dir = rest.next().map(PathBuf::from),
+            other => routes.push(PathBuf::from(other)),
+        }
+    }
+    if routes.is_empty() {
+        eprintln!("--measure-grade needs at least one route toml");
+        return ExitCode::FAILURE;
+    }
+    let mut failed = false;
+    for route in &routes {
+        println!("== {}", route.display());
+        failed |= !measure_and_print(route, &cache, csv_dir.as_deref());
+    }
+    if failed {
+        ExitCode::FAILURE
+    } else {
+        ExitCode::SUCCESS
+    }
+}
+
+/// 경로 하나를 캐시 고도로 측정해 방식별 표·진단·판정을 출력하고, `csv_dir`가 있으면 표본별 CSV를 쓴다. 성공하면 `true`.
+fn measure_and_print(route: &Path, cache: &Path, csv_dir: Option<&Path>) -> bool {
+    use sim_core::world::grade_profile::{
+        self, BOUNDARY_ZONE_M, CSV_HEADER, GRADE_LIMIT, MAX_HEIGHT_CHANGE_M, SPREAD_SUSPECT_M,
+    };
+    let percent = |g: f32| format!("{:.1}%", g * 100.0);
+    let share = |v: Option<f32>| v.map_or("-".to_owned(), |v| format!("{:.0}%", v * 100.0));
+    let mut ok = true;
+    {
+        let report = match grade_profile::measure_route_file(route, cache, |name| {
+            Err(format!("{name}: elevation tile is not cached (offline)"))
+        }) {
+            Ok(report) => report,
+            Err(error) => {
+                println!("   측정 실패: {error}");
+                return false;
+            }
+        };
+        println!(
+            "   길이 {:.0} m, 폭 {:.1} m, 중심선 높이 {:.1}~{:.1} m",
+            report.length_m, report.width_m, report.height_range_m.0, report.height_range_m.1
+        );
+        println!(
+            "   {:<24} {:>8} {:>9} {:>8} {:>10} {:>9} {:>9} {:>9}",
+            "방식",
+            "최대",
+            "위치(m)",
+            "상위1%",
+            format!(">{}", percent(GRADE_LIMIT)),
+            "평균",
+            "시작Δ(m)",
+            "끝Δ(m)"
+        );
+        for v in &report.variants {
+            println!(
+                "   {:<24} {:>8} {:>9.0} {:>8} {:>10} {:>9} {:>9.2} {:>9.2}",
+                v.name,
+                percent(v.max_abs),
+                v.max_at_s_m,
+                percent(v.p99_abs),
+                format!("{:.1}%", v.over_limit_ratio * 100.0),
+                percent(v.mean_grade),
+                v.start_shift_m,
+                v.end_shift_m
+            );
+        }
+        let d = &report.diagnostics;
+        println!(
+            "   칸 경계 ±{BOUNDARY_ZONE_M:.0} m: 경로의 {:.0}%, 현재 방식 상한 초과 중 {}; 경계 통과 {}회, 경계 앞뒤 경사 변화 최대 {} 평균 {}",
+            d.boundary_share * 100.0,
+            share(d.boundary_share_of_over),
+            d.boundary_crossings,
+            percent(d.boundary_jump_max),
+            percent(d.boundary_jump_mean)
+        );
+        println!(
+            "   도로 폭 방향 높이 차: 중앙값 {:.2} m, 상위1% {:.2} m, 최대 {:.2} m; 현재 방식 상한 초과 중 {SPREAD_SUSPECT_M:.0} m 이상 {}",
+            d.spread_p50_m,
+            d.spread_p99_m,
+            d.spread_max_m,
+            share(d.spread_suspect_share_of_over)
+        );
+        for f in &report.feasibility {
+            let need = f
+                .min_change_m
+                .map_or("불가능(평균 경사 초과)".to_owned(), |m| {
+                    format!("{m:.2} m")
+                });
+            let witness = f.witness.map_or("구성 불가".to_owned(), |(grade, change)| {
+                format!(
+                    "구성 프로파일 최대 경사 {} 최대 변경 {change:.2} m",
+                    percent(grade)
+                )
+            });
+            println!(
+                "   판정[{}]: 평균 {}, 끝점 고정+상한 {} 최소 변경 {need}, 한도 {MAX_HEIGHT_CHANGE_M:.0} m → {} ({witness})",
+                f.base,
+                percent(f.mean_grade),
+                percent(GRADE_LIMIT),
+                if f.within_limit {
+                    "생성 가능"
+                } else {
+                    "경고·거부"
+                }
+            );
+        }
+        if let Some(dir) = csv_dir {
+            let name = route
+                .file_stem()
+                .map_or("route".into(), |s| s.to_string_lossy());
+            let path = dir.join(format!("{name}.grade.csv"));
+            let mut text = format!("{CSV_HEADER}\n");
+            for row in &report.rows {
+                let cells: Vec<String> = row.iter().map(|v| format!("{v:.4}")).collect();
+                text.push_str(&cells.join(","));
+                text.push('\n');
+            }
+            if let Err(error) =
+                std::fs::create_dir_all(dir).and_then(|()| std::fs::write(&path, text))
+            {
+                println!("   CSV 쓰기 실패 {}: {error}", path.display());
+                ok = false;
+            }
+        }
+    }
+    ok
+}
+
+/// 표본 목록(`이름|위도,경도|방위각(도)|거리(m)` 한 줄씩, `#`은 주석)으로 경로를 만들어 저장하고 측정한다.
+/// 중심 좌표에 가장 가까운 허용 도로 노드를 출발, 방위각·거리만큼 떨어진 목표에 가장 가까운 허용 도로 노드를
+/// 도착으로 고른다(지역 보정은 적용하지 않음). 경로에 필요한 고도 타일은 `--cache`로 받아 둔다(네트워크).
+fn sample_grade_command(args: &[String]) -> ExitCode {
+    use sim_core::picker::region::{load_model, route_bbox};
+    use sim_core::world::korea_data::{KOREA_DATA_DIR, KoreaData};
+    use sim_core::world::route_evaluation::RouteDriveEvaluator;
+    use sim_core::world::route_plan::{ROAD_GRAPH_CONFIG_PATH, searchable_with_access};
+    let value = |flag: &str| {
+        args.iter()
+            .position(|a| a == flag)
+            .and_then(|i| args.get(i + 1))
+            .map(PathBuf::from)
+    };
+    let (Some(list), Some(out)) = (value("--sample-grade"), value("--out")) else {
+        eprintln!("--sample-grade needs <list file> --out <folder>");
+        return ExitCode::FAILURE;
+    };
+    let cache = value("--cache")
+        .unwrap_or_else(|| PathBuf::from(sim_core::world::elevation_tiles::CACHE_DIR));
+    let regions = value("--regions").unwrap_or_else(|| out.join("regions"));
+    let csv_dir = value("--csv-dir");
+    let text = match std::fs::read_to_string(&list) {
+        Ok(text) => text,
+        Err(error) => {
+            eprintln!("{}: {error}", list.display());
+            return ExitCode::FAILURE;
+        }
+    };
+    let korea = match KoreaData::open(Path::new(KOREA_DATA_DIR)) {
+        Ok(korea) => korea,
+        Err(error) => {
+            eprintln!("{KOREA_DATA_DIR}: {error}");
+            return ExitCode::FAILURE;
+        }
+    };
+    let mut failed = false;
+    for line in text
+        .lines()
+        .map(str::trim)
+        .filter(|l| !l.is_empty() && !l.starts_with('#'))
+    {
+        let fields: Vec<&str> = line.split('|').map(str::trim).collect();
+        let parsed = match fields.as_slice() {
+            [name, point, bearing, distance] => parse_points(point)
+                .ok()
+                .and_then(|p| p.first().copied())
+                .zip(
+                    bearing
+                        .parse::<f64>()
+                        .ok()
+                        .zip(distance.parse::<f64>().ok()),
+                )
+                .map(|(p, (b, d))| (*name, p, b, d)),
+            _ => None,
+        };
+        let Some((name, start, bearing, distance)) = parsed else {
+            println!("== {line}\n   목록 형식 오류(이름|위도,경도|방위각|거리)");
+            failed = true;
+            continue;
+        };
+        let (b, lat_m) = (bearing.to_radians(), 111_320.0);
+        let target = [
+            start[0] + distance * b.cos() / lat_m,
+            start[1] + distance * b.sin() / (lat_m * start[0].to_radians().cos()),
+        ];
+        let route = out.join(format!("{name}.toml"));
+        println!(
+            "== {name} ({:.5},{:.5} → 방위 {bearing:.0}° {distance:.0} m)",
+            start[0], start[1]
+        );
+        let planned = route_bbox(&[start], target)
+            .and_then(|bbox| korea.region_snapshot_local_route(&bbox, &regions))
+            .and_then(|(path, _)| load_model(&path, Path::new(ROAD_GRAPH_CONFIG_PATH)))
+            .and_then(|(mut model, _)| {
+                let allowed: std::collections::BTreeSet<&str> = model
+                    .config
+                    .allowed_highways
+                    .iter()
+                    .map(String::as_str)
+                    .collect();
+                // 목표에 가까운 도로 구간 가운데 점(교차로 노드가 아님)을 서로 다른 way에서 `count`개 고른다.
+                let nearest = |goal: [f64; 2], count: usize| {
+                    let distance = |p: [f64; 2]| {
+                        ((p[0] - goal[0]) * lat_m).powi(2)
+                            + ((p[1] - goal[1]) * lat_m * goal[0].to_radians().cos()).powi(2)
+                    };
+                    let mut best: Vec<(f64, [f64; 2])> = model
+                        .ways
+                        .iter()
+                        .filter(|way| {
+                            searchable_with_access(
+                                way,
+                                &allowed,
+                                model.config.nav_rules,
+                                model.config.include_restricted,
+                            )
+                        })
+                        .filter_map(|way| {
+                            way.nodes
+                                .windows(2)
+                                .map(|pair| {
+                                    let (a, b) = (pair[0].pos, pair[1].pos);
+                                    [(a.lat + b.lat) / 2.0, (a.lon + b.lon) / 2.0]
+                                })
+                                .map(|p| (distance(p), p))
+                                .min_by(|x, y| x.0.total_cmp(&y.0))
+                        })
+                        .collect();
+                    best.sort_by(|x, y| x.0.total_cmp(&y.0));
+                    best.into_iter()
+                        .take(count)
+                        .map(|(_, p)| p)
+                        .collect::<Vec<_>>()
+                };
+                let (froms, tos) = (nearest(start, 4), nearest(target, 6));
+                let mut last_error = "no searchable road in the region".to_owned();
+                for &from in &froms {
+                    for &to in &tos {
+                        model.set_points(&[from, to]);
+                        match &model.planned {
+                            Some(Ok(_)) => {
+                                return model.save_with_elevation(
+                                    &out,
+                                    &format!("{name}.toml"),
+                                    true,
+                                );
+                            }
+                            Some(Err(error)) => last_error = error.clone(),
+                            None => {}
+                        }
+                    }
+                }
+                Err(format!(
+                    "경로 계획 거부(후보 {}쌍 모두): {last_error}",
+                    froms.len() * tos.len()
+                ))
+            });
+        if let Err(error) = planned {
+            println!("   경로 생성 실패: {error}");
+            failed = true;
+            continue;
+        }
+        let elevation = RouteDriveEvaluator::load_map_file(&route)
+            .and_then(|evaluator| evaluator.route_elevation(&cache));
+        match elevation {
+            Ok(Some(_)) => failed |= !measure_and_print(&route, &cache, csv_dir.as_deref()),
+            Ok(None) => println!("   측정 제외: 지상 경로가 아님(다리·터널·층 구간 포함)"),
+            Err(error) => {
+                println!("   고도 받기 실패: {error}");
+                failed = true;
+            }
+        }
+    }
+    if failed {
+        ExitCode::FAILURE
+    } else {
+        ExitCode::SUCCESS
+    }
+}
 
 /// `--osm-anchors` 기본 조사 반경(m). 보정 접속점 허용 오차 상한(20 m)보다 넓게 본다.
 const DEFAULT_ANCHOR_RADIUS_M: f64 = 30.0;

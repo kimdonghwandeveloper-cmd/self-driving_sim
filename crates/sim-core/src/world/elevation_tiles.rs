@@ -50,8 +50,18 @@ pub fn load_profile_with(
     cache: &Path,
     origin: LatLon,
     guide: &[Vec2],
-    mut fetch: impl FnMut(&str) -> Result<Vec<u8>, String>,
+    fetch: impl FnMut(&str) -> Result<Vec<u8>, String>,
 ) -> Result<RoadElevation, String> {
+    RoadElevation::from_grid(load_grid_with(cache, origin, guide, fetch)?)
+}
+
+/// 경로 주변 원본 표고 격자(평활화 전)를 캐시에서 읽거나 타일에서 잘라 저장한 뒤 돌려준다.
+pub(crate) fn load_grid_with(
+    cache: &Path,
+    origin: LatLon,
+    guide: &[Vec2],
+    mut fetch: impl FnMut(&str) -> Result<Vec<u8>, String>,
+) -> Result<ElevationFile, String> {
     if !in_korea(origin) || guide.len() < 2 || guide.iter().any(|point| !point.is_finite()) {
         return Err("invalid Korean elevation route".into());
     }
@@ -80,9 +90,10 @@ pub fn load_profile_with(
     let frozen = cache.join(format!("{id}.toml"));
     let _guard = CACHE_LOCK.lock().map_err(|e| e.to_string())?;
     if let Ok(text) = std::fs::read_to_string(&frozen)
-        && let Ok(profile) = RoadElevation::parse(&text)
+        && let Ok(grid) = toml::from_str::<ElevationFile>(&text)
+        && RoadElevation::from_grid(grid.clone()).is_ok()
     {
-        return Ok(profile);
+        return Ok(grid);
     }
     std::fs::create_dir_all(cache).map_err(|e| e.to_string())?;
     let mut tiles = BTreeMap::new();
@@ -111,9 +122,9 @@ pub fn load_profile_with(
         samples_m: samples,
     };
     let text = toml::to_string(&grid).map_err(|e| e.to_string())?;
-    let profile = RoadElevation::from_grid(grid)?;
+    RoadElevation::from_grid(grid.clone())?;
     write_atomic(&frozen, text.as_bytes())?;
-    Ok(profile)
+    Ok(grid)
 }
 
 /// 다운로드 전에 검증된 압축 파일을 재사용한다. 손상된 캐시는 다시 받는다.

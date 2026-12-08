@@ -149,9 +149,23 @@ impl RouteDriveEvaluator {
         &self,
         cache: &std::path::Path,
     ) -> Result<Option<super::elevation::RoadElevation>, String> {
+        // 지형 높이를 경로를 따라 펴고 경사 상한을 적용한다(PLAN-terrain-layers B-1).
         self.elevation_origin
-            .map(|origin| super::elevation_tiles::load_profile(cache, origin, &self.guide))
+            .map(|origin| {
+                super::elevation_tiles::load_profile(cache, origin, &self.guide)
+                    .map(|elevation| elevation.with_grade_cap(&self.guide).0)
+            })
             .transpose()
+    }
+
+    /// 코스 가이드 중심선을 돌려준다(경사 측정용).
+    pub fn guide(&self) -> &[Vec2] {
+        &self.guide
+    }
+
+    /// 고도를 적용할 지상 경로의 지역 원점을 돌려준다. 고도 미요청·지상 아님이면 `None`.
+    pub fn elevation_origin(&self) -> Option<super::map::LatLon> {
+        self.elevation_origin
     }
 
     /// 저장 경로에서 고도 적용이 요청되었는지 보고한다.
