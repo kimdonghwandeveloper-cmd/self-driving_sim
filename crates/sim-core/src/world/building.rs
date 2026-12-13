@@ -785,6 +785,7 @@ mod tests {
 
         // 2. 교차로 다각형 (Area) 안에 있는 건물
         let area = Area {
+            surface: Default::default(),
             center: Vec2::ZERO,
             boundary: vec![
                 Vec2::new(-10.0, -10.0),

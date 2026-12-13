@@ -725,6 +725,7 @@ fn areas_of(polygon: &[Vec2]) -> Vec<Area> {
     if convex {
         let center = points.iter().copied().sum::<Vec2>() / n as f32;
         return vec![Area {
+            surface: Default::default(),
             center,
             boundary: points,
         }];
@@ -732,6 +733,7 @@ fn areas_of(polygon: &[Vec2]) -> Vec<Area> {
     triangulate(&points)
         .into_iter()
         .map(|[a, b, c]| Area {
+            surface: Default::default(),
             center: (a + b + c) / 3.0,
             boundary: vec![a, b, c],
         })

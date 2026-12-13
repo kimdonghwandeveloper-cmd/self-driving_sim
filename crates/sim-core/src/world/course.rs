@@ -146,6 +146,8 @@ pub struct Strip {
 /// 중심에서 본 별 모양 다각형 노면(교차로 면, Phase 4-2). 중심에서 부채꼴 삼각형으로 그린다.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Area {
+    /// 도로 접속면 재질. 별도 자료가 없는 제작 코스는 기본 아스팔트를 쓴다.
+    pub surface: super::road_surface::Surface,
     /// 부채꼴 중심(다각형 안, 모든 경계점이 보이는 점).
     pub center: Vec2,
     /// 경계 꼭짓점(반시계 순서).
@@ -663,7 +665,11 @@ mod tests {
         if !ccw {
             boundary.reverse();
         }
-        Area { center, boundary }
+        Area {
+            center,
+            boundary,
+            surface: Default::default(),
+        }
     }
 
     /// 개발 코스 두 개가 형상 계약 검사를 통과하는지 확인한다.
@@ -691,6 +697,7 @@ mod tests {
             Err(ShapeError::FanNotVisible { index: 0, .. })
         ));
         course.areas = vec![Area {
+            surface: Default::default(),
             center: Vec2::ZERO,
             boundary: vec![Vec2::X, Vec2::Y],
         }];

@@ -904,9 +904,13 @@ fn build_junction(
             stubs.push(stub);
         }
     }
+    let style = super::road_surface::RoadStyle::junction(neighbors.iter().map(|(_, way)| {
+        super::road_surface::RoadStyle::from_tags(way.highway().unwrap_or(""), &way.tags)
+    }));
     let curbs = shape
         .corners
         .iter()
+        .filter(|_| style.curb)
         .flat_map(|corner| road_geom::side_curb_rects(corner, 0.0, spec.curb_thickness_m, -1.0))
         .map(|rect| Collider {
             rect,
@@ -935,6 +939,7 @@ fn build_junction(
     Ok(JunctionBuild {
         cut,
         area: Area {
+            surface: style.surface,
             center,
             boundary: shape.boundary,
         },
@@ -1329,6 +1334,41 @@ mod tests {
             ));
         }
         (ways, ring, outer)
+    }
+
+    /// 진입로가 포장이어도 모래 고리와 입구 면에는 같은 주행 저항이 적용된다.
+    #[test]
+    fn sand_roundabout_extends_to_its_mouths() {
+        use super::super::road_surface::{SoftGround, Surface};
+        let (fixture, ring, outer) = roundabout_fixture();
+        let mut ways = parse(fixture);
+        ways.iter_mut()
+            .find(|w| w.id == 300)
+            .unwrap()
+            .tags
+            .insert("surface".into(), "sand".into());
+        let mut route = vec![outer[3]];
+        route.extend((18..=30).map(|k| ring[k % 24]));
+        route.push(outer[1]);
+        let built =
+            build_route_course("sand-ring", &ways, &allowed(), &route, 4., Vec::new()).unwrap();
+        let ground = SoftGround::new(&built.course.strips, &built.course.areas);
+        let ring_strip = built
+            .course
+            .strips
+            .iter()
+            .find(|s| s.surface == Surface::Sand)
+            .unwrap();
+        assert!(ground.resistance((ring_strip.left[3] + ring_strip.right[3]) * 0.5) > 0.);
+        assert!(!built.course.areas.is_empty());
+        assert!(
+            built
+                .course
+                .areas
+                .iter()
+                .all(|a| a.surface == Surface::Sand && ground.resistance(a.center) > 0.)
+        );
+        assert_eq!(ground.resistance(built.guide[0]), 0.);
     }
 
     /// 회전교차로를 첫째·둘째·셋째 출구로 지나는 경로가 원형 차로로 만들어지고 연석에 닿지 않고 달린다.

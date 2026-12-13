@@ -460,6 +460,7 @@ fn star_area(boundary: &[Vec2], p: Vec2, d: Vec2, center: Vec2) -> Option<Area> 
         .map(|c| (c, visibility(c)))
         .max_by(|x, y| x.1.total_cmp(&y.1))?;
     (score > 0.0).then(|| Area {
+        surface: Default::default(),
         center: best,
         boundary: boundary.to_vec(),
     })
@@ -486,6 +487,7 @@ fn triangulate(boundary: &[Vec2]) -> Option<Vec<Area>> {
         let (a, b, c) = (rest[(ear + n - 1) % n], rest[ear], rest[(ear + 1) % n]);
         areas.push(Area {
             center: (a + b + c) / 3.0,
+            surface: Default::default(),
             boundary: vec![a, b, c],
         });
         rest.remove(ear);
@@ -493,6 +495,7 @@ fn triangulate(boundary: &[Vec2]) -> Option<Vec<Area>> {
     if signed_area(&rest) > 1.0e-6 {
         areas.push(Area {
             center: (rest[0] + rest[1] + rest[2]) / 3.0,
+            surface: Default::default(),
             boundary: rest,
         });
     }
@@ -644,6 +647,18 @@ pub(super) fn build_roundabout(
         );
     }
     let nodes = ring_nodes(graph, route[entry])?;
+    let style = super::super::road_surface::RoadStyle::junction(
+        nodes
+            .iter()
+            .zip(nodes.iter().cycle().skip(1))
+            .map(|(&a, &b)| {
+                let way = graph.way_between(a, b).expect("validated ring edge");
+                super::super::road_surface::RoadStyle::from_tags(
+                    way.highway().unwrap_or(""),
+                    &way.tags,
+                )
+            }),
+    );
     let points: Vec<Vec2> = nodes.iter().map(|&n| graph.xy(n, origin)).collect();
     let (center, radius) = fit_circle(&points)?;
     let ring = Ring {
@@ -750,7 +765,7 @@ pub(super) fn build_roundabout(
                 }
                 let length = road_geom::polyline_length(&points);
                 let end = (mouth.cut_m + settings.stub_length_m).min(length);
-                let Ok(stub) = trim(&points, mouth.cut_m, length - end)
+                let Ok(mut stub) = trim(&points, mouth.cut_m, length - end)
                     .and_then(|p| map::road_piece(&p, spec, [false, true]))
                 else {
                     continue;
@@ -763,6 +778,16 @@ pub(super) fn build_roundabout(
                     continue;
                 }
                 blocked.push(stub.outline.clone());
+                let arm_style = super::super::road_surface::RoadStyle::from_tags(
+                    way.highway().unwrap_or(""),
+                    &way.tags,
+                );
+                super::super::road_surface::style_piece(
+                    &mut stub,
+                    &[(points[0], arm_style)],
+                    spec.width_m,
+                    spec.curb_thickness_m,
+                );
                 stubs.push(stub);
                 mouths.push(mouth);
             }
@@ -778,7 +803,7 @@ pub(super) fn build_roundabout(
         Strip {
             kind: StripKind::Road,
             left: inner_edge.clone(),
-            surface: Default::default(),
+            surface: style.surface,
             right: outer_edge,
         }
     } else {
@@ -786,7 +811,7 @@ pub(super) fn build_roundabout(
             kind: StripKind::Road,
             left: outer_edge,
             right: inner_edge.clone(),
-            surface: Default::default(),
+            surface: style.surface,
         }
     };
     let mut colliders = Vec::new();
@@ -850,6 +875,12 @@ pub(super) fn build_roundabout(
         }
     }
     areas.extend(merged_areas);
+    for area in &mut areas {
+        area.surface = style.surface;
+    }
+    if !style.curb {
+        colliders.retain(|c| c.kind != ColliderKind::Curb);
+    }
     outlines.extend(merged_outlines);
     // 출구 번호: 진입 다음 고리 노드부터 진출 노드까지, 고리에서 나가는 방향으로 다닐 수 있는 팔을 센다.
     let can_leave = |node: u64, neighbor: u64, way: &OsmGraphWay| {

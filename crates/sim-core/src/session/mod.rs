@@ -175,7 +175,7 @@ impl DriveSession {
         let mut calibration = CalibrationLog::default();
         calibration.restart_from(&state, &motion);
         Self {
-            soft_ground: crate::world::road_surface::SoftGround::new(&course.strips),
+            soft_ground: crate::world::road_surface::SoftGround::new(&course.strips, &course.areas),
             course,
             obstacles,
             params: config.dynamics.clone(),

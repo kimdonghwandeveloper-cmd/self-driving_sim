@@ -374,6 +374,7 @@ mod tests {
                 if let Ok(shape) = junction_shape(center, &arms, 3.0, 3.0, 25.0) {
                     let mut course = super::super::course::training_course();
                     course.areas = vec![super::super::course::Area {
+                        surface: Default::default(),
                         center,
                         boundary: shape.boundary,
                     }];

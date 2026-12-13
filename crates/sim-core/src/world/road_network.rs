@@ -305,7 +305,11 @@ pub fn build_road_network(
                 })
                 .collect();
         }
-        for corner in &shape.corners {
+        let style = super::road_surface::RoadStyle::junction(incident.iter().map(|e| {
+            let a = &ordered[e.index].attributes;
+            super::road_surface::RoadStyle::from_tags(&a.highway, &a.tags)
+        }));
+        for corner in shape.corners.iter().filter(|_| style.curb) {
             colliders.extend(
                 road_geom::side_curb_rects(corner, 0.0, settings.curb_thickness_m, -1.0)
                     .into_iter()
@@ -314,13 +318,18 @@ pub fn build_road_network(
         }
         joints.push(NetworkJoint {
             node_id: *node_id,
-            areas: joint_surface_areas(center, &shape.boundary).map_err(|message| {
-                NetworkFailure {
+            areas: joint_surface_areas(center, &shape.boundary)
+                .map_err(|message| NetworkFailure {
                     block_id: None,
                     node_id: Some(*node_id),
                     message,
-                }
-            })?,
+                })?
+                .into_iter()
+                .map(|mut a| {
+                    a.surface = style.surface;
+                    a
+                })
+                .collect(),
             center,
             boundary: shape.boundary,
             openings,
@@ -347,7 +356,7 @@ pub fn build_road_network(
         } else {
             trim(&lines[index], cuts[index]).map_err(fail)?
         };
-        let (mut strips, areas, rects) =
+        let (mut strips, mut areas, rects) =
             block_surfaces(&centerline, pure_loop, block.attributes.width_m, settings)
                 .map_err(fail)?;
         let style = super::road_surface::RoadStyle::from_tags(
@@ -356,6 +365,9 @@ pub fn build_road_network(
         );
         for strip in &mut strips {
             strip.surface = style.surface;
+        }
+        for area in &mut areas {
+            area.surface = style.surface;
         }
         if style.curb {
             colliders.extend(rects.into_iter().map(|r| (curb(r), Owner::Block(index))));
@@ -463,7 +475,11 @@ fn block_surfaces(
             settings.curb_thickness_m,
             -1.,
         ));
-        areas.push(Area { center, boundary });
+        areas.push(Area {
+            center,
+            boundary,
+            surface: Default::default(),
+        });
     }
     Ok((strips, areas, rects))
 }
@@ -769,6 +785,7 @@ fn joint_surface_areas(center: Vec2, boundary: &[Vec2]) -> Result<Vec<Area>, Str
         .all(|i| (boundary[i] - center).perp_dot(boundary[(i + 1) % boundary.len()] - center) > 0.0)
     {
         return Ok(vec![Area {
+            surface: Default::default(),
             center,
             boundary: boundary.to_vec(),
         }]);
@@ -797,6 +814,7 @@ fn joint_surface_areas(center: Vec2, boundary: &[Vec2]) -> Result<Vec<Area>, Str
         }
         total += signed;
         areas.push(Area {
+            surface: Default::default(),
             center: (a + b + c) / 3.,
             boundary: vec![a, b, c],
         });

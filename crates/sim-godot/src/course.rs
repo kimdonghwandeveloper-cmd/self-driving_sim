@@ -101,6 +101,7 @@ pub fn course_dict(course: &CourseDef) -> VarDictionary {
         .map(|area| {
             vdict! {
                 "center" => ground(area.center),
+                "surface" => area.surface.name(),
                 "boundary" => &ground_points(&area.boundary),
             }
             .to_variant()

@@ -46,6 +46,20 @@ pub struct RoadStyle {
 }
 
 impl RoadStyle {
+    /// 별도 태그가 없는 접속면은 팔의 공통 재질을 따르고 혼합이면 기본 포장을 쓴다.
+    /// 적어도 한 팔이 연석을 요청할 때만 교차로 모서리 연석을 유지한다.
+    pub fn junction(styles: impl IntoIterator<Item = Self>) -> Self {
+        let mut styles = styles.into_iter();
+        let mut result = styles.next().expect("junction must have an incident road");
+        for style in styles {
+            if style.surface != result.surface {
+                result.surface = Surface::Asphalt;
+            }
+            result.curb |= style.curb;
+        }
+        result
+    }
+
     /// 명시된 연석 태그를 우선하고, 없으면 비포장·농로·골목에만 연석 없음을 추정한다.
     pub fn from_tags(highway: &str, tags: &BTreeMap<String, String>) -> Self {
         let tag = |key| tags.get(key).map(String::as_str);
@@ -149,24 +163,36 @@ pub fn style_piece(piece: &mut RoadPiece, spans: &[(Vec2, RoadStyle)], width: f3
 
 /// 흙·모래 노면만 별도 저장해 포장 코스는 물리 틱에서 탐색하지 않는다.
 #[derive(Debug, Clone)]
-pub struct SoftGround(Vec<([Vec2; 4], Vec2, Vec2, f32)>);
+pub struct SoftGround(Vec<([Vec2; 3], Vec2, Vec2, f32)>);
 
 impl SoftGround {
     /// 실제 렌더링 띠에서 물리 판정용 사각형과 경계 상자를 추출한다.
-    pub fn new(strips: &[Strip]) -> Self {
+    pub fn new(strips: &[Strip], areas: &[super::course::Area]) -> Self {
         let mut cells = Vec::new();
+        let mut add = |q: [Vec2; 3], drag| {
+            if (q[1] - q[0]).perp_dot(q[2] - q[0]).abs() > 1e-6 {
+                cells.push((q, q[0].min(q[1]).min(q[2]), q[0].max(q[1]).max(q[2]), drag));
+            }
+        };
         for strip in strips
             .iter()
             .filter(|s| s.kind == StripKind::Road && s.surface.extra_resistance() > 0.0)
         {
             for (l, r) in strip.left.windows(2).zip(strip.right.windows(2)) {
-                let q = [l[0], r[0], l[1], r[1]];
-                cells.push((
-                    q,
-                    q.into_iter().reduce(Vec2::min).unwrap(),
-                    q.into_iter().reduce(Vec2::max).unwrap(),
-                    strip.surface.extra_resistance(),
-                ));
+                add([l[0], r[0], l[1]], strip.surface.extra_resistance());
+                add([r[0], r[1], l[1]], strip.surface.extra_resistance());
+            }
+        }
+        for area in areas.iter().filter(|a| a.surface.extra_resistance() > 0.) {
+            for i in 0..area.boundary.len() {
+                add(
+                    [
+                        area.center,
+                        area.boundary[i],
+                        area.boundary[(i + 1) % area.boundary.len()],
+                    ],
+                    area.surface.extra_resistance(),
+                );
             }
         }
         Self(cells)
@@ -179,8 +205,7 @@ impl SoftGround {
             .find_map(|(q, min, max, drag)| {
                 (p.cmpge(*min).all()
                     && p.cmple(*max).all()
-                    && (building::point_in_triangle_2d(p, q[0], q[1], q[2])
-                        || building::point_in_triangle_2d(p, q[1], q[3], q[2])))
+                    && building::point_in_triangle_2d(p, q[0], q[1], q[2]))
                 .then_some(*drag)
             })
             .unwrap_or(0.0)
@@ -219,7 +244,7 @@ mod tests {
             5.,
             0.3,
         );
-        let soft = SoftGround::new(&piece.strips);
+        let soft = SoftGround::new(&piece.strips, &[]);
         assert_eq!(soft.resistance(Vec2::X * 29.), 0.);
         assert!(soft.resistance(Vec2::X * 31.) > 0.);
         assert!(soft.resistance(Vec2::X * 61.) > soft.resistance(Vec2::X * 59.));

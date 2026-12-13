@@ -69,13 +69,19 @@ func build(data: Dictionary, height_at: Callable = Callable()) -> void:
 		if not surfaces.has(kind) and palette.has(kind):
 			surfaces[kind] = textured(kind, palette[kind][0], palette[kind][1], ASPHALT_TILE_M)
 		_triangles(vertices, 0.016 if is_line else ROAD_SURFACE_OFFSET_M, paint.edge_line if is_line else surfaces.get(kind, asphalt), not is_line)
-	# 면은 모두 메시 하나로 합친다(도로 면 코스는 면이 천 개가 넘는다).
-	var area_vertices := PackedVector3Array()
+	# 교차로·이음 면은 재질별로 묶어 띠와 같은 재질을 적용한다.
+	var batches := {}
 	for area in data.get("areas", []):
+		var kind := str(area.get("surface", "asphalt"))
+		if not surfaces.has(kind) and palette.has(kind):
+			surfaces[kind] = textured(kind, palette[kind][0], palette[kind][1], ASPHALT_TILE_M)
+		if not batches.has(kind):
+			batches[kind] = PackedVector3Array()
 		var boundary: PackedVector3Array = area.boundary
 		for i in range(boundary.size()):
-			area_vertices.append_array(PackedVector3Array([area.center, boundary[i], boundary[(i + 1) % boundary.size()]]))
-	_triangles(area_vertices, ROAD_SURFACE_OFFSET_M, asphalt, true)
+			batches[kind].append_array(PackedVector3Array([area.center, boundary[i], boundary[(i + 1) % boundary.size()]]))
+	for kind in batches:
+		_triangles(batches[kind], ROAD_SURFACE_OFFSET_M, surfaces.get(kind, asphalt), true)
 	for marking in data.get("markings", []):
 		_box(marking.rect, 0.004, 0.016, COLORS.stop_line, paint.get(marking.kind, paint.stop_line))
 	_colliders(data.get("colliders", []), concrete)
