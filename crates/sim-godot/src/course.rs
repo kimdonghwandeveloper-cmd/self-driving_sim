@@ -88,6 +88,7 @@ pub fn course_dict(course: &CourseDef) -> VarDictionary {
         .map(|strip| {
             vdict! {
                 "kind" => strip_kind(strip.kind),
+                "surface" => strip.surface.name(),
                 "left" => &ground_points(&strip.left),
                 "right" => &ground_points(&strip.right),
             }

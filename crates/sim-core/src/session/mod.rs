@@ -138,6 +138,7 @@ pub struct QueueFull;
 /// 차량 한 대의 주행 세션.
 #[derive(Debug, Clone)]
 pub struct DriveSession {
+    soft_ground: crate::world::road_surface::SoftGround,
     course: CourseDef,
     /// 충돌 경계와 그 격자 색인(4-6). 한 단계 검사 대상을 닿을 수 있는 장애물로 줄인다(결과는 전체 검사와 같음).
     obstacles: ObstacleGrid,
@@ -174,6 +175,7 @@ impl DriveSession {
         let mut calibration = CalibrationLog::default();
         calibration.restart_from(&state, &motion);
         Self {
+            soft_ground: crate::world::road_surface::SoftGround::new(&course.strips),
             course,
             obstacles,
             params: config.dynamics.clone(),
@@ -340,10 +342,14 @@ impl DriveSession {
                 glam::Vec2::new(x, z),
             )
         });
+        let mut surface_params = self.params.clone();
+        surface_params.rolling_resistance_coeff += self
+            .soft_ground
+            .resistance(glam::Vec2::new(self.motion.x_m, self.motion.z_m));
         report.collided = step_with_grid_on_grade(
             &mut self.state,
             &mut self.motion,
-            &self.params,
+            &surface_params,
             DT,
             &VEHICLE_FOOTPRINT,
             &self.obstacles,

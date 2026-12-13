@@ -293,6 +293,7 @@ pub fn road_piece(points: &[Vec2], spec: &RoadSpec, walls: [bool; 2]) -> Result<
     let line_outer = half - EDGE_LINE_INSET_M;
     let line_inner = line_outer - EDGE_LINE_WIDTH_M;
     let strip = |kind, left: f32, right: f32| Strip {
+        surface: Default::default(),
         kind,
         left: road_geom::offset_line(&center, left),
         right: road_geom::offset_line(&center, right),

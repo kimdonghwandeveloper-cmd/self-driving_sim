@@ -770,6 +770,7 @@ mod tests {
     fn building_inside_strip_and_area_excluded() {
         // 1. 차로 띠 (Strip) 안에 있는 건물
         let strip = Strip {
+            surface: Default::default(),
             kind: StripKind::Road,
             left: vec![Vec2::new(-3.0, 0.0), Vec2::new(-3.0, 50.0)],
             right: vec![Vec2::new(3.0, 0.0), Vec2::new(3.0, 50.0)],

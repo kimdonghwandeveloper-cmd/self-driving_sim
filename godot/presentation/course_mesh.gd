@@ -34,6 +34,14 @@ func build(data: Dictionary, height_at: Callable = Callable()) -> void:
 	if height_at.is_valid():
 		_terrain = CourseTerrain.new(ground_bounds(data).grow(TERRAIN_MARGIN_M), height_at)
 	var asphalt := textured("road", Color("5b6164"), Color("72787b"), ASPHALT_TILE_M)
+	var surfaces := {"asphalt": asphalt}
+	var palette := {
+		"concrete": [Color("aaa8a0"), Color("c0beb7")],
+		"dirt": [Color("76533a"), Color("997757")],
+		"sand": [Color("c9af76"), Color("e9d7a5")],
+		"gravel": [Color("767572"), Color("aaa89e")],
+		"pavers": [Color("975f51"), Color("b5826d")],
+	}
 	var concrete := textured("curb", Color("b3b5ae"), Color("d2d3cc"), CONCRETE_TILE_M)
 	var paint := {}
 	for kind in ["edge_line", "stop_line"]:
@@ -57,7 +65,10 @@ func build(data: Dictionary, height_at: Callable = Callable()) -> void:
 				var d := right[i].lerp(right[i + 1], t1)
 				vertices.append_array(PackedVector3Array([a, b, c, b, d, c]))
 		var is_line: bool = strip.kind == "edge_line"
-		_triangles(vertices, 0.016 if is_line else ROAD_SURFACE_OFFSET_M, paint.edge_line if is_line else asphalt, not is_line)
+		var kind := str(strip.get("surface", "asphalt"))
+		if not surfaces.has(kind) and palette.has(kind):
+			surfaces[kind] = textured(kind, palette[kind][0], palette[kind][1], ASPHALT_TILE_M)
+		_triangles(vertices, 0.016 if is_line else ROAD_SURFACE_OFFSET_M, paint.edge_line if is_line else surfaces.get(kind, asphalt), not is_line)
 	# 면은 모두 메시 하나로 합친다(도로 면 코스는 면이 천 개가 넘는다).
 	var area_vertices := PackedVector3Array()
 	for area in data.get("areas", []):

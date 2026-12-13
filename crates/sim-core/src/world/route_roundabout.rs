@@ -778,6 +778,7 @@ pub(super) fn build_roundabout(
         Strip {
             kind: StripKind::Road,
             left: inner_edge.clone(),
+            surface: Default::default(),
             right: outer_edge,
         }
     } else {
@@ -785,6 +786,7 @@ pub(super) fn build_roundabout(
             kind: StripKind::Road,
             left: outer_edge,
             right: inner_edge.clone(),
+            surface: Default::default(),
         }
     };
     let mut colliders = Vec::new();

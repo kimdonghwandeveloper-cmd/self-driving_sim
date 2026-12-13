@@ -347,10 +347,19 @@ pub fn build_road_network(
         } else {
             trim(&lines[index], cuts[index]).map_err(fail)?
         };
-        let (strips, areas, rects) =
+        let (mut strips, areas, rects) =
             block_surfaces(&centerline, pure_loop, block.attributes.width_m, settings)
                 .map_err(fail)?;
-        colliders.extend(rects.into_iter().map(|r| (curb(r), Owner::Block(index))));
+        let style = super::road_surface::RoadStyle::from_tags(
+            &block.attributes.highway,
+            &block.attributes.tags,
+        );
+        for strip in &mut strips {
+            strip.surface = style.surface;
+        }
+        if style.curb {
+            colliders.extend(rects.into_iter().map(|r| (curb(r), Owner::Block(index))));
+        }
         blocks.push(BlockSurface {
             block_id: block.id.clone(),
             centerline,
@@ -398,6 +407,7 @@ fn block_surfaces(
     if valid && left.iter().chain(&right).all(|p| p.is_finite()) {
         return Ok((
             vec![Strip {
+                surface: Default::default(),
                 kind: StripKind::Road,
                 left,
                 right,
@@ -422,6 +432,7 @@ fn block_surfaces(
             return Err("non-finite road offsets".into());
         }
         strips.push(Strip {
+            surface: Default::default(),
             kind: StripKind::Road,
             left,
             right,

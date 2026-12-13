@@ -134,6 +134,7 @@ pub enum StripKind {
 /// 두 경계선 사이를 잇는 띠(시각 표시, 충돌 판정 없음). 같은 순번의 점끼리 마주 본다(Phase 4-1 굽은 길).
 #[derive(Debug, Clone, PartialEq)]
 pub struct Strip {
+    pub surface: super::road_surface::Surface,
     /// 종류.
     pub kind: StripKind,
     /// 진행 방향 왼쪽 경계선.
@@ -704,6 +705,7 @@ mod tests {
     fn strip_needs_matching_point_counts() {
         let mut course = training_course();
         course.strips = vec![Strip {
+            surface: Default::default(),
             kind: StripKind::Road,
             left: vec![Vec2::ZERO, Vec2::Y],
             right: vec![Vec2::X],

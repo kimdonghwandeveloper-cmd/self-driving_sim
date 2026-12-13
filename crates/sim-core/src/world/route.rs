@@ -632,13 +632,27 @@ pub fn build_route_course_detailed(
             !builds.contains_key(&b) && ring_key(b).is_none(),
         ];
         // 단순화한 교차로가 든 조각을 만들 수 없으면 그 교차로를 원인으로 본다.
-        let piece = map::road_piece(&trimmed, &spec, walls).map_err(|message| match simplified
-            .iter()
-            .find(|&&k| a < k && k < b)
-        {
-            Some(&k) => BuildFailure::at(route[k], message),
-            None => message.into(),
-        })?;
+        let mut piece =
+            map::road_piece(&trimmed, &spec, walls).map_err(|message| {
+                match simplified.iter().find(|&&k| a < k && k < b) {
+                    Some(&k) => BuildFailure::at(route[k], message),
+                    None => message.into(),
+                }
+            })?;
+        let styles: Vec<_> = route[a..=b]
+            .windows(2)
+            .map(|pair| {
+                let way = graph.way_between(pair[0], pair[1]).unwrap();
+                (
+                    at(pair[0]),
+                    super::road_surface::RoadStyle::from_tags(
+                        way.highway().unwrap_or(""),
+                        &way.tags,
+                    ),
+                )
+            })
+            .collect();
+        super::road_surface::style_piece(&mut piece, &styles, spec.width_m, spec.curb_thickness_m);
         // 교차로를 건너는 안내선: 앞 조각 끝과 이 조각 시작에 접하는 원호.
         if builds.contains_key(&a)
             && let [.., before, from] = guide[..]
@@ -877,7 +891,17 @@ fn build_junction(
             }
             let end = (cut_m + settings.stub_length_m).min(length);
             let stub_points = trim(points, cut_m, length - end)?;
-            stubs.push(map::road_piece(&stub_points, spec, [false, true])?);
+            let way = neighbors[k].1;
+            let style =
+                super::road_surface::RoadStyle::from_tags(way.highway().unwrap_or(""), &way.tags);
+            let mut stub = map::road_piece(&stub_points, spec, [false, true])?;
+            super::road_surface::style_piece(
+                &mut stub,
+                &[(center, style)],
+                spec.width_m,
+                spec.curb_thickness_m,
+            );
+            stubs.push(stub);
         }
     }
     let curbs = shape

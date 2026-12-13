@@ -4,7 +4,7 @@ $root = Join-Path ([IO.Path]::GetTempPath()) ('sim-korea-prepare-' + [guid]::New
 $prepare = Join-Path $PSScriptRoot 'prepare-korea-data.ps1'
 New-Item -ItemType Directory -Path $root | Out-Null
 $cases = 0
-foreach ($version in @(1, 2)) {
+foreach ($version in @(1, 2, 3)) {
     $source = Join-Path $root "source-v$version"
     $target = Join-Path $root "target-v$version"
     New-Item -ItemType Directory -Path $source, $target | Out-Null
@@ -27,7 +27,7 @@ foreach ($mode in @('format', 'hash')) {
     $target = Join-Path $root "rejected-$mode"
     New-Item -ItemType Directory -Path $target | Out-Null
     [IO.File]::WriteAllText((Join-Path $target 'Cargo.toml'), '[workspace]')
-    $bad = if ($mode -eq 'format') { $manifest.Replace('korea-data-v2', 'korea-data-v3') } else { $manifest.Replace($placeHash, ('0' * 64)) }
+    $bad = if ($mode -eq 'format') { $manifest.Replace('korea-data-v3', 'korea-data-v99') } else { $manifest.Replace($placeHash, ('0' * 64)) }
     [IO.File]::WriteAllText((Join-Path $source 'manifest.toml'), $bad)
     $message = ''
     try { & $prepare -SourceData $source -DestinationRepo $target } catch { $message = $_.Exception.Message }
