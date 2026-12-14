@@ -5,7 +5,10 @@ use glam::Vec2;
 use serde::Deserialize;
 
 use super::course::{CourseDef, StripKind};
-use crate::scenario::{HazardDef, run::HazardView};
+use crate::scenario::{
+    HazardDef,
+    run::{HazardView, PedestrianReaction},
+};
 use crate::session::DT;
 use crate::vehicle::{Motion, collision::VEHICLE_FOOTPRINT};
 
@@ -29,7 +32,6 @@ pub fn enabled(dir: &Path) -> Result<bool, String> {
 #[derive(Default)]
 pub struct Pedestrians {
     walkers: Vec<Walker>,
-    tick: u64,
     pub collisions: usize,
 }
 
@@ -37,13 +39,14 @@ struct Walker {
     def: HazardDef,
     length: f32,
     phase: f32,
-    touching: bool,
+    walk_tick: u64,
+    reaction: PedestrianReaction,
 }
 
 impl Walker {
     /// 틱에서 직접 왕복 위치와 진행 방향을 구해 프레임 간 누적 오차를 피한다.
-    fn pose(&self, tick: u64) -> (Vec2, f32, f32) {
-        let walked = self.phase + tick as f32 * DT * self.def.speed_mps;
+    fn pose(&self) -> (Vec2, f32, f32) {
+        let walked = self.phase + self.walk_tick as f32 * DT * self.def.speed_mps;
         let cycle = walked % (2.0 * self.length);
         let returning = cycle >= self.length;
         let distance = if returning {
@@ -143,32 +146,39 @@ impl Pedestrians {
             },
             length,
             phase: (seed >> 16) as f32 / 65536.0 * length * 2.0,
-            touching: false,
+            walk_tick: 0,
+            reaction: PedestrianReaction::default(),
         });
     }
 
     /// 물리 틱 끝에 보행자별 새 접촉만 센다. 복귀할 때는 시작 위상으로 돌아간다.
     pub fn advance(&mut self, motion: &Motion, reset: bool) {
         if reset {
-            self.tick = 0;
             self.collisions = 0;
-        } else {
-            self.tick += 1;
         }
         let body = VEHICLE_FOOTPRINT.rect_at(motion);
         for walker in &mut self.walkers {
-            let (center, heading, _) = walker.pose(self.tick);
-            let touching = body.overlaps(&walker.def.rect_at(center, heading), 0.0);
-            if touching && !walker.touching && !reset {
+            if reset {
+                walker.walk_tick = 0;
+                walker.reaction = PedestrianReaction::default();
+                continue;
+            }
+            if !walker.reaction.hit() {
+                walker.walk_tick += 1;
+            }
+            let (center, heading, _) = walker.pose();
+            if walker
+                .reaction
+                .update(body, walker.def.rect_at(center, heading))
+            {
                 self.collisions += 1;
             }
-            walker.touching = touching;
         }
     }
 
     /// 현 틱에 차체와 겹친 보행자가 있는지 반환한다.
     pub fn touching(&self) -> bool {
-        self.walkers.iter().any(|w| w.touching)
+        self.walkers.iter().any(|w| w.reaction.touching)
     }
 
     /// 충돌 검사와 같은 틱의 위치와 보폭을 시나리오 모델에 전달한다.
@@ -176,9 +186,10 @@ impl Pedestrians {
         self.walkers
             .iter()
             .map(|walker| {
-                let (center, heading_rad, stride_m) = walker.pose(self.tick);
+                let (center, heading_rad, stride_m) = walker.pose();
                 HazardView {
                     id: walker.def.id.clone(),
+                    reaction: walker.reaction.pose(),
                     center,
                     heading_rad,
                     stride_m,
@@ -256,6 +267,10 @@ mod tests {
             group.advance(&motion, false);
         }
         assert_eq!(group.collisions, 1);
+        let hit = group.views();
+        assert_eq!(hit[0].reaction, ("hit", 1.0));
+        group.advance(&motion, false);
+        assert_eq!(hit, group.views());
         group.advance(
             &Motion {
                 x_m: 20.0,
@@ -267,5 +282,31 @@ mod tests {
         assert_eq!(group.collisions, 2);
         group.advance(&motion, true);
         assert_eq!(group.collisions, 0);
+        assert_eq!(group.views()[0].reaction, ("", 0.0));
+    }
+
+    /// 정차·이탈은 근접 경보를 만들지 않고 접근 후 접촉하면 충돌 반응이 우선한다.
+    #[test]
+    fn pedestrian_warning_requires_approach_and_expires() {
+        use crate::vehicle::GroundRect;
+        let mut reaction = PedestrianReaction::default();
+        let person = GroundRect::axis_aligned(Vec2::ZERO, Vec2::splat(0.6));
+        let mut body = GroundRect::axis_aligned(Vec2::X * 1.8, Vec2::splat(2.0));
+        for _ in 0..3 {
+            assert!(!reaction.update(body, person));
+            body.center.x += 0.05;
+        }
+        assert_eq!(reaction.pose(), ("", 0.0));
+        body.center.x = 1.7;
+        assert!(!reaction.update(body, person));
+        assert_eq!(reaction.pose(), ("near", 1.0));
+        body.center.x = 1.0;
+        assert!(reaction.update(body, person));
+        assert_eq!(reaction.pose(), ("hit", 1.0));
+        body.center.x = 4.0;
+        for _ in 0..128 {
+            assert!(!reaction.update(body, person));
+        }
+        assert_eq!(reaction.pose(), ("", 0.0));
     }
 }

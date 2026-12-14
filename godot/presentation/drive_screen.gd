@@ -93,6 +93,7 @@ var scenario_message := Label.new()
 var scenario_buttons := {}
 ## 보행자 대체 객체 표시 노드(이름 → 노드). 처음 보일 때 만들고, 사라지면 숨긴다.
 var hazard_nodes := {}
+var pedestrian_alert := ""
 var is_preview := false
 var failure := ""
 ## 지도 코스 대신 개발 코스를 열었을 때의 안내. 대체하지 않았으면 빈 문자열.
@@ -407,6 +408,8 @@ func _refresh_dashboard() -> void:
 		return
 	var metrics: Dictionary = vehicle.call("evaluation_metrics") if not is_preview else {"active": false}
 	var alerts := PackedStringArray()
+	if not pedestrian_alert.is_empty():
+		alerts.append(pedestrian_alert)
 	if bool(vehicle.call("emergency_active")):
 		alerts.append("비상 정지 작동 · Backspace로 해제")
 	if not road_cells.is_empty() and not on_road(vehicle.position):
@@ -473,6 +476,7 @@ func _update_scenario(status: Dictionary) -> void:
 ## 보행자가 실제로 걸은 거리로 팔다리를 움직인다. 일시정지 중에는 자세도 그대로다.
 func _update_hazards(hazards: Array) -> void:
 	var seen := {}
+	pedestrian_alert = ""
 	for hazard: Dictionary in hazards:
 		var id := str(hazard.get("id", ""))
 		seen[id] = true
@@ -482,15 +486,41 @@ func _update_hazards(hazards: Array) -> void:
 		var node: Node3D = hazard_nodes[id]
 		node.position = hazard.get("position", Vector3.ZERO)
 		node.rotation = Vector3(0.0, float(hazard.get("heading_rad", 0.0)), 0.0)
-		var swing := 0.52 * sin(float(hazard.stride_m) * TAU / 1.35)
-		node.get_node("LeftLeg").rotation.x = swing
-		node.get_node("RightLeg").rotation.x = -swing
-		node.get_node("LeftArm").rotation.x = -swing
-		node.get_node("RightArm").rotation.x = swing
+		var reaction := str(hazard.get("reaction", ""))
+		if reaction == "hit":
+			pedestrian_alert = "보행자 충돌 · 즉시 정차하세요"
+		elif reaction == "near" and pedestrian_alert.is_empty():
+			pedestrian_alert = "보행자 근접 · 감속하고 거리를 확보하세요"
+		_pose_pedestrian(node, hazard, reaction)
 		node.visible = true
 	for id in hazard_nodes:
 		if not seen.has(id):
 			hazard_nodes[id].visible = false
+
+## 접근하면 차량 쪽을 보며 두 팔을 들고, 충돌하면 몸을 낮춰 웅크린다.
+func _pose_pedestrian(node: Node3D, hazard: Dictionary, reaction: String) -> void:
+	var weight := float(hazard.get("reaction_weight", 0.0))
+	var hit := weight if reaction == "hit" else 0.0
+	var near := weight if reaction == "near" else 0.0
+	var size: Vector3 = hazard.get("size", Vector3(0.6, 1.7, 0.6))
+	if near > 0.0:
+		var toward := vehicle.position - node.position
+		node.rotation.y = lerp_angle(node.rotation.y, atan2(-toward.x, -toward.z), near)
+	var swing := 0.52 * sin(float(hazard.stride_m) * TAU / 1.35) * (1.0 - hit)
+	var fold := hit * 1.12
+	node.position.y -= size.y * 0.45 * (1.0 - cos(fold))
+	node.get_node("LeftLeg").rotation.x = fold + swing
+	node.get_node("RightLeg").rotation.x = fold - swing
+	var lean := 0.19 * near - 0.72 * hit
+	var hip := Vector3.UP * size.y * 0.45
+	for part in ["Torso", "Head", "LeftArm", "RightArm"]:
+		var joint := node.get_node(part) as Node3D
+		var rest: Vector3 = joint.get_meta("rest")
+		joint.position = hip + (rest - hip).rotated(Vector3.RIGHT, lean)
+		joint.rotation.x = lean
+	var raise := 2.1 * near + 0.75 * hit
+	node.get_node("LeftArm").rotation.x = raise - swing * (1.0 - near)
+	node.get_node("RightArm").rotation.x = raise + swing * (1.0 - near)
 
 ## 보행자 충돌 범위 안에 머리·상의와 어깨·골반에서 회전하는 팔다리를 배치한다.
 static func _make_hazard(size: Vector3) -> Node3D:
@@ -500,6 +530,7 @@ static func _make_hazard(size: Vector3) -> Node3D:
 	material.albedo_color = HAZARD_COLOR
 	var head_d := size.y * 0.17
 	var body := MeshInstance3D.new()
+	body.name = "Torso"
 	var box := BoxMesh.new()
 	box.size = Vector3(size.x * 0.65, size.y * 0.39, size.z * 0.48)
 	body.mesh = box
@@ -507,6 +538,7 @@ static func _make_hazard(size: Vector3) -> Node3D:
 	body.position.y = size.y * 0.64
 	root.add_child(body)
 	var head := MeshInstance3D.new()
+	head.name = "Head"
 	var sphere := SphereMesh.new()
 	sphere.radius = head_d / 2.0
 	sphere.height = head_d
@@ -519,6 +551,9 @@ static func _make_hazard(size: Vector3) -> Node3D:
 		var prefix := "Left" if side < 0 else "Right"
 		_add_limb(root, prefix + "Leg", Vector3(side * size.x * 0.18, size.y * 0.45, 0), Vector3(size.x * 0.27, size.y * 0.45, size.z * 0.35), trousers)
 		_add_limb(root, prefix + "Arm", Vector3(side * size.x * 0.42, size.y * 0.8, 0), Vector3(size.x * 0.16, size.y * 0.34, size.z * 0.24), material)
+	for part in ["Torso", "Head", "LeftArm", "RightArm"]:
+		var joint := root.get_node(part) as Node3D
+		joint.set_meta("rest", joint.position)
 	return root
 
 ## 관절을 기준으로 아래로 뻗은 팔 또는 다리를 하나 만든다.

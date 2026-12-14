@@ -558,6 +558,8 @@ impl SimVehicle {
                 vdict! {
                     "id" => hazard.id.as_str(),
                     "stride_m" => hazard.stride_m,
+                    "reaction" => hazard.reaction.0,
+                    "reaction_weight" => hazard.reaction.1,
                     "position" => Vector3::new(hazard.center.x, height, hazard.center.y),
                     "heading_rad" => hazard.heading_rad,
                     "size" => Vector3::new(hazard.size_m[0], hazard.height_m, hazard.size_m[1]),
