@@ -18,6 +18,7 @@ const GOAL_LABEL_Y_M := 3.0
 const ELEVATION_STEP_M := 4.0
 const TERRAIN_MARGIN_M := 160.0
 const CourseTerrain = preload("res://presentation/course_terrain.gd")
+const MapModels = preload("res://presentation/map_models.gd")
 const ROAD_SURFACE_OFFSET_M := 0.012
 var _sample_height: Callable
 var _terrain: CourseTerrain
@@ -140,6 +141,9 @@ func _buildings(buildings: Array) -> void:
 		if _terrain != null:
 			roof_y += _terrain.foundation_top(footprint)
 		var style := str(building.get("facade", building.get("kind", "residential")))
+		var rise := MapModels.roof_rise(footprint, style, height)
+		roof_y -= rise
+		height -= rise
 		var seed_id := str(building.get("id", "")).hash()
 		var tint := _facade_tint(style).darkened((seed_id % 13) * 0.01)
 		var floors := maxf(1.0, float(building.get("levels", roundf(height / 3.0))))
@@ -176,9 +180,15 @@ func _buildings(buildings: Array) -> void:
 				wall_count += 1
 
 		# 2. 지붕 (다각형 삼각분할)
-		var roof_tris := _triangulate_roof(footprint, roof_y)
-		for v: Vector3 in roof_tris:
-			roof_tool.set_normal(Vector3.UP)
+		var roof_tris := MapModels.pitched_roof(footprint, roof_y, rise, style == "industrial") if rise > 0.0 else _triangulate_roof(footprint, roof_y)
+		var roof_color := Color("5f6368")
+		if rise > 0.0:
+			roof_color = Color("537493") if style == "industrial" else Color("915a45")
+		roof_tool.set_color(roof_color)
+		for i in roof_tris.size():
+			var v := roof_tris[i]
+			if i % 3 == 0:
+				roof_tool.set_normal((roof_tris[i + 2] - v).cross(roof_tris[i + 1] - v).normalized() if rise > 0.0 else Vector3.UP)
 			roof_tool.set_uv(Vector2(v.x / 10.0, v.z / 10.0))
 			roof_tool.add_vertex(v)
 			roof_count += 1
@@ -194,7 +204,10 @@ func _buildings(buildings: Array) -> void:
 		var roof_node := MeshInstance3D.new()
 		roof_node.name = "Buildings_Roofs"
 		roof_node.mesh = roof_tool.commit()
-		roof_node.material_override = material(Color("5f6368"))
+		var roof_material := material(Color.WHITE)
+		roof_material.vertex_color_use_as_albedo = true
+		roof_material.vertex_color_is_srgb = true
+		roof_node.material_override = roof_material
 		add_child(roof_node)
 
 ## 건물 용도별 외장재의 기본색을 고른다.
@@ -241,11 +254,14 @@ func _colliders(colliders: Array, concrete: Material) -> void:
 	for collider in colliders:
 		var height: float = collider.height_m
 		var rect: Dictionary = collider.rect
-		var box := BoxMesh.new()
-		box.size = Vector3(rect.size.x, height, rect.size.y)
 		if not tools.has(collider.kind):
 			tools[collider.kind] = SurfaceTool.new()
 			tools[collider.kind].begin(Mesh.PRIMITIVE_TRIANGLES)
+		if collider.kind == "curb":
+			MapModels.append_curb(tools[collider.kind], rect, height, _sample_height, ELEVATION_STEP_M)
+			continue
+		var box := BoxMesh.new()
+		box.size = Vector3(rect.size.x, height, rect.size.y)
 		var place := Transform3D(Basis(Vector3.UP, rect.heading_rad), rect.center + Vector3(0, height * 0.5, 0))
 		if _sample_height.is_valid():
 			box.subdivide_depth = maxi(0, ceili(box.size.z / ELEVATION_STEP_M) - 1)
@@ -365,6 +381,14 @@ static func material(color: Color) -> StandardMaterial3D:
 ## 두 색 사이를 오가는 잡음 무늬 재질을 만든다. 월드 좌표 투영(triplanar)이라 메시에 UV가 없어도 되고,
 ## `tile_m`마다 무늬가 반복된다. 같은 `seed_name`이면 같은 무늬다.
 static func textured(seed_name: String, dark: Color, light: Color, tile_m: float) -> StandardMaterial3D:
+	var result := material(Color.WHITE)
+	result.uv1_triplanar = true
+	result.uv1_world_triplanar = true
+	result.uv1_scale = Vector3.ONE / tile_m
+	result.roughness = 0.95
+	if seed_name in ["pavers", "concrete"]:
+		result.albedo_texture = MapModels.pavement_texture(seed_name == "pavers", dark, light)
+		return result
 	var noise := FastNoiseLite.new()
 	noise.seed = hash(seed_name)
 	noise.noise_type = FastNoiseLite.TYPE_SIMPLEX_SMOOTH
@@ -379,12 +403,7 @@ static func textured(seed_name: String, dark: Color, light: Color, tile_m: float
 	texture.seamless = true
 	texture.noise = noise
 	texture.color_ramp = ramp
-	var result := material(Color.WHITE)
 	result.albedo_texture = texture
-	result.uv1_triplanar = true
-	result.uv1_world_triplanar = true
-	result.uv1_scale = Vector3.ONE / tile_m
-	result.roughness = 0.95
 	return result
 
 ## 코스 사전의 노면·띠·면·경계가 차지하는 수평 범위(x, z)를 구한다. 비어 있으면 원점 크기 0.

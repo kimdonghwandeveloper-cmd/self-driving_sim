@@ -93,6 +93,7 @@ var scenario_message := Label.new()
 var scenario_buttons := {}
 ## 보행자 대체 객체 표시 노드(이름 → 노드). 처음 보일 때 만들고, 사라지면 숨긴다.
 var hazard_nodes := {}
+var _pedestrian_styles := {}
 var pedestrian_alert := ""
 var is_preview := false
 var failure := ""
@@ -137,6 +138,9 @@ func start(course_name: String, force_preview: bool = false) -> void:
 	var height_at := Callable(vehicle, "road_height") if data.get("has_elevation", false) else Callable()
 	var far_height := Callable(vehicle, "terrain_height") if data.get("has_far_terrain", false) else Callable()
 	course_mesh.build(data, height_at, far_height)
+	if not is_preview and course_name.begins_with("map:"):
+		for person: Dictionary in vehicle.call("scenario_hazards"):
+			_pedestrian_styles[person.id] = _pedestrian_style(person, data.get("buildings", []))
 	route_overlay = RouteOverlay.new()
 	scene_content.add_child(route_overlay)
 	route_overlay.configure(data, height_at)
@@ -481,7 +485,7 @@ func _update_hazards(hazards: Array) -> void:
 		var id := str(hazard.get("id", ""))
 		seen[id] = true
 		if not hazard_nodes.has(id):
-			hazard_nodes[id] = _make_hazard(hazard.get("size", Vector3(0.6, 1.7, 0.6)))
+			hazard_nodes[id] = _make_hazard(hazard.get("size", Vector3(0.6, 1.7, 0.6)), _pedestrian_styles.get(id, "training"))
 			scene_content.add_child(hazard_nodes[id])
 		var node: Node3D = hazard_nodes[id]
 		node.position = hazard.get("position", Vector3.ZERO)
@@ -522,12 +526,34 @@ func _pose_pedestrian(node: Node3D, hazard: Dictionary, reaction: String) -> voi
 	node.get_node("LeftArm").rotation.x = raise - swing * (1.0 - near)
 	node.get_node("RightArm").rotation.x = raise + swing * (1.0 - near)
 
+## 시작 위치 주변 건물의 용도와 고정 식별자로 복장을 고른다. 걷는 중에는 교체하지 않는다.
+static func _pedestrian_style(person: Dictionary, buildings: Array) -> String:
+	var position: Vector3 = person.position
+	var choice := str(person.id).hash() % 4
+	var fallback: String = ["casual", "cap", "backpack", "coat"][choice]
+	var style := fallback
+	var nearest := 40.0 * 40.0
+	for building: Dictionary in buildings:
+		for point: Vector3 in building.footprint:
+			var distance := Vector2(point.x - position.x, point.z - position.z).length_squared()
+			if distance < nearest:
+				nearest = distance
+				match building.get("facade", ""):
+					"school": style = "backpack" if choice != 0 else "casual"
+					"industrial": style = "work" if choice != 0 else "cap"
+					"commercial": style = "coat" if choice < 2 else "casual"
+					_: style = fallback
+	return style
+
 ## 보행자 충돌 범위 안에 머리·상의와 어깨·골반에서 회전하는 팔다리를 배치한다.
-static func _make_hazard(size: Vector3) -> Node3D:
+static func _make_hazard(size: Vector3, style := "training") -> Node3D:
 	var root := Node3D.new()
 	root.name = "Hazard"
 	var material := StandardMaterial3D.new()
-	material.albedo_color = HAZARD_COLOR
+	material.albedo_color = {
+		"casual": Color("528278"), "cap": Color("a54b42"), "backpack": Color("416497"),
+		"coat": Color("947453"), "work": Color("ebbe38")
+	}.get(style, HAZARD_COLOR)
 	var head_d := size.y * 0.17
 	var body := MeshInstance3D.new()
 	body.name = "Torso"
@@ -546,6 +572,16 @@ static func _make_hazard(size: Vector3) -> Node3D:
 	head.material_override = CourseMesh.material(Color("c98e69"))
 	head.position.y = size.y - head_d / 2.0
 	root.add_child(head)
+	if style == "backpack":
+		_accessory(body, "Backpack", size * Vector3(0.5, 0.27, 0.2), Vector3(0, 0, size.z * 0.32), Color("a96639"))
+	elif style == "coat":
+		_accessory(body, "Coat", size * Vector3(0.72, 0.17, 0.53), Vector3(0, -size.y * 0.18, 0), material.albedo_color)
+	elif style == "cap" or style == "work":
+		var color := Color("e9ae26") if style == "work" else Color("293958")
+		_accessory(head, "Brim", Vector3(1.1, 0.09, 1.12) * head_d, Vector3(0, 0.16, -0.12) * head_d, color)
+		_accessory(head, "Crown", Vector3(0.91, 0.3, 0.9) * head_d, Vector3.UP * head_d * 0.35, color)
+		if style == "work":
+			_accessory(body, "Vest", size * Vector3(0.66, 0.05, 0.5), Vector3.ZERO, Color("e1e4d5"))
 	var trousers := CourseMesh.material(Color("394a65"))
 	for side in [-1, 1]:
 		var prefix := "Left" if side < 0 else "Right"
@@ -555,6 +591,17 @@ static func _make_hazard(size: Vector3) -> Node3D:
 		var joint := root.get_node(part) as Node3D
 		joint.set_meta("rest", joint.position)
 	return root
+
+## 옷과 소품을 해당 관절에 붙여 근접·충돌 동작도 같은 자세로 따라가게 한다.
+static func _accessory(parent: Node3D, label: String, size: Vector3, offset: Vector3, color: Color) -> void:
+	var piece := MeshInstance3D.new()
+	var box := BoxMesh.new()
+	box.size = size
+	piece.name = label
+	piece.mesh = box
+	piece.position = offset
+	piece.material_override = CourseMesh.material(color)
+	parent.add_child(piece)
 
 ## 관절을 기준으로 아래로 뻗은 팔 또는 다리를 하나 만든다.
 static func _add_limb(parent: Node3D, limb_name: String, joint: Vector3, dimensions: Vector3, paint: Material) -> void:
