@@ -23,7 +23,7 @@ var _sample_height: Callable
 var _terrain: CourseTerrain
 
 ## 이전 메시를 제거하고 전달받은 코스 스냅샷만 그린다.
-func build(data: Dictionary, height_at: Callable = Callable()) -> void:
+func build(data: Dictionary, height_at: Callable = Callable(), far_height: Callable = Callable()) -> void:
 	_sample_height = height_at
 	_terrain = null
 	for child in get_children():
@@ -91,8 +91,17 @@ func build(data: Dictionary, height_at: Callable = Callable()) -> void:
 		terrain_node.mesh = _terrain.build_mesh(data.get("scenery", {}))
 		var terrain_material := material(Color.WHITE)
 		terrain_material.vertex_color_use_as_albedo = true
+		terrain_material.vertex_color_is_srgb = true
+		terrain_material.metallic_specular = 0.0
 		terrain_node.material_override = terrain_material
 		add_child(terrain_node)
+		if far_height.is_valid():
+			var far := MeshInstance3D.new()
+			far.name = "FarTerrain"
+			far.mesh = preload("res://presentation/far_terrain.gd").build(_terrain, far_height)
+			far.material_override = terrain_material
+			far.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+			add_child(far)
 	else:
 		_build_scenery(data.get("scenery", {}))
 	_buildings(data.get("buildings", []))

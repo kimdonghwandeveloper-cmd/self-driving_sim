@@ -134,7 +134,8 @@ func start(course_name: String, force_preview: bool = false) -> void:
 	var course_mesh := CourseMesh.new()
 	scene_content.add_child(course_mesh)
 	var height_at := Callable(vehicle, "road_height") if data.get("has_elevation", false) else Callable()
-	course_mesh.build(data, height_at)
+	var far_height := Callable(vehicle, "terrain_height") if data.get("has_far_terrain", false) else Callable()
+	course_mesh.build(data, height_at, far_height)
 	route_overlay = RouteOverlay.new()
 	scene_content.add_child(route_overlay)
 	route_overlay.configure(data, height_at)
@@ -160,6 +161,9 @@ func start(course_name: String, force_preview: bool = false) -> void:
 	var view_settings: Dictionary = vehicle.call("operator_view")
 	body_follow = clampf(float(view_settings.get("body_follow", 0.0)), 0.0, 1.0)
 	rig.configure(view_settings)
+	if far_height.is_valid():
+		rig.camera.far = 5000.0
+		get_world_3d().environment.fog_density = 0.00035
 	if not is_preview:
 		vehicle.connect("view_changed", rig.apply_view)
 		vehicle.connect("debug_camera_toggled", rig.set_external)

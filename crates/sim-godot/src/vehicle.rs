@@ -188,6 +188,7 @@ pub struct SimVehicle {
     /// 경로 코스의 안내선 기반 주행 성과 및 CTE 평가기.
     evaluator: Option<sim_core::world::route_evaluation::RouteDriveEvaluator>,
     elevation_notice: Option<&'static str>,
+    far_terrain: Option<sim_core::world::elevation::RoadElevation>,
     /// 목표 도달 시그널을 이미 발행했는지 여부.
     goal_notified: bool,
     /// 키보드·게임패드 상태. `_ready`에서 만든다.
@@ -272,6 +273,16 @@ impl INode3D for SimVehicle {
                                 godot_warn!("route elevation: {error}");
                                 self.elevation_notice = Some("고도 자료 없음 · 평면 주행");
                             }
+                        }
+                    }
+                }
+                if let Some(surface) = session.elevation() {
+                    match surface
+                        .far_terrain(&repo_path(sim_core::world::elevation_tiles::CACHE_DIR))
+                    {
+                        Ok(far) => self.far_terrain = Some(far),
+                        Err(error) => {
+                            godot_warn!("원경 표고 없음: {error}");
                         }
                     }
                 }
@@ -567,6 +578,7 @@ impl SimVehicle {
             Some(session) => {
                 let mut data = course_dict(session.course());
                 data.set("has_elevation", session.elevation().is_some());
+                data.set("has_far_terrain", self.far_terrain.is_some());
                 if let Some(notice) = self.elevation_notice {
                     data.set("elevation_notice", notice);
                 }
@@ -592,6 +604,14 @@ impl SimVehicle {
             .as_ref()
             .and_then(DriveSession::elevation)
             .map_or(0.0, |surface| surface.height(glam::Vec2::new(x, z)))
+    }
+
+    /// 원경 메시용 지형 표고를 도로와 같은 기준면에서 조회한다.
+    #[func]
+    fn terrain_height(&self, x: f32, z: f32) -> f32 {
+        self.far_terrain
+            .as_ref()
+            .map_or(0.0, |surface| surface.terrain_height(glam::Vec2::new(x, z)))
     }
 
     /// 처리를 마친 물리 틱 수.
