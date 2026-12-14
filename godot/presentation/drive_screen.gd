@@ -240,6 +240,9 @@ func _add_yeosu_background(bounds: Rect2, background_scene: PackedScene = YEOSU_
 	var background := background_scene.instantiate() as Node3D
 	background.name = "YeosuBackground"
 	scene_content.add_child(background)
+	# 사용자 제작 도로는 광장 안쪽의 보행로도 주행로로 쓰므로 전용 건물을 겹치지 않는다.
+	if current_course != YEOSU_CUSTOM_ROADS_COURSE:
+		preload("res://presentation/yeosu_convention.gd").new().install(background)
 	ground.position.y = -0.10
 	for mesh_node: MeshInstance3D in background.find_children("*", "MeshInstance3D", true, false):
 		var box: AABB = mesh_node.global_transform * mesh_node.get_aabb()

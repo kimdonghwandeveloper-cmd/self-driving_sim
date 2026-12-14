@@ -16,3 +16,14 @@
 컨벤션 코스만 `godot/assets/maps/yeosu-expo/convention-background.glb`를 사용한다.
 생성기도 이 별도 파일명으로 내보내며 원래 OSM/사용자 맵 배경을 덮어쓰지 않는다.
 이 통로는 기존 이미지로 근사한 고정 교육 코스이며 전국 OSM 블록 선택의 접속 데이터를 추가하는 기능은 아니다.
+
+## 국제관·컨벤션센터 외관
+
+`godot/presentation/yeosu_convention.gd`는 여섯 통로와 여수 `course.toml`에서만 쓰는 표시 전용 근사 모형이다. 원본 GLB를 바꾸지 않고 컨벤션 배경 인스턴스에서 기존 낮은 캐노피를 숨기고 국제관 영역의 단순 건물 면을 제거한다. `custom-roads.toml`은 보행로까지 주행로로 쓰므로 제외한다.
+
+- [여수광양항만공사 시설현황](https://www.ygpa.or.kr/hmpg/ygpa/port/expo/exde/contPageDetail.do?conts_no=7BFF5600438C474BA400D9B410155AF6): 컨벤션센터는 국제관 C동에 있다.
+- [엑스포관리 시설 안내](https://www.expo2012.kr/web/bbs/content.php?co_id=sub034_02): 디지털 갤러리 행사 구역 225 × 40 m, 높이 22~24.5 m. [준공 당시 보도](https://www.joongang.co.kr/article/7977313)의 화면 치수 218 × 30.7 m를 별도로 사용한다.
+- [전남영상위원회 국제관 외관 자료](https://jnfilm.or.kr/web_jnfilm/jn_ldbview.php?clmsuid=292)는 경사 녹화면·흰색 리브·보행교·기둥 형태의 참고용이다. 사진은 모델에 포함하지 않는다.
+- 각 동의 평면과 높이는 배경의 기존 OSM 메시와 항공 이미지에서 단순화한 값이다. 유리창·간판·기둥·차양의 세부 위치와 곡률은 추정이며 실측이나 실제 차량 진입 가능 여부를 보증하지 않는다. 화면은 꺼진 상태이고 내부·지하층은 구현하지 않았다.
+
+`godot/tests/yeosu_landmark_test.gd`는 각 통로의 중심과 좌우 선을 가로막는 지상 구조물이 없는지 확인한다. 화면 실행 시 `-- --capture=<기존 폴더>`를 추가하면 `overview.png`, `gallery.png`, `hall.png`를 저장한다.
