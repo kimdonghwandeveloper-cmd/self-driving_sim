@@ -541,6 +541,7 @@ impl SimVehicle {
             .map(|hazard| {
                 vdict! {
                     "id" => hazard.id.as_str(),
+                    "stride_m" => hazard.stride_m,
                     "position" => Vector3::new(hazard.center.x, 0.0, hazard.center.y),
                     "heading_rad" => hazard.heading_rad,
                     "size" => Vector3::new(hazard.size_m[0], hazard.height_m, hazard.size_m[1]),

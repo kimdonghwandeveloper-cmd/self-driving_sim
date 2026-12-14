@@ -337,7 +337,10 @@ pub fn scenario_result_lines(
     ));
     lines.push(score.notice.clone());
     lines.push(match saved {
-        Ok(path) => format!("결과 파일: {}", path.display()),
+        Ok(path) => format!(
+            "결과 파일: {}",
+            path.file_name().unwrap_or_default().to_string_lossy()
+        ),
         Err(error) => error.clone(),
     });
     lines
@@ -616,7 +619,7 @@ mod tests {
         assert_eq!(lines[2], "제동 반응 시간 0.75 s");
         assert_eq!(lines[3], "임시 점수 91 / 기준 70 · 임시 합격");
         assert_eq!(lines[4], SCORE_NOTICE);
-        assert_eq!(lines[5], "결과 파일: logs/a.json");
+        assert_eq!(lines[5], "결과 파일: a.json");
         let failed = scenario_result_lines(&result, &Err("저장 실패".to_owned()));
         assert_eq!(failed.last().unwrap(), "저장 실패");
     }
