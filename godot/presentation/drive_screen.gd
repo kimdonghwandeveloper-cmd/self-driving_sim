@@ -396,6 +396,7 @@ func _process(_delta: float) -> void:
 		calibration_label.text = CALIBRATION_TITLE + "\n" + "\n".join(vehicle.call("calibration_lines"))
 	if scenario_box.visible:
 		_update_scenario(vehicle.call("scenario_status"))
+	if not is_preview and (scenario_box.visible or current_course.begins_with("map:")):
 		_update_hazards(vehicle.call("scenario_hazards"))
 
 	_refresh_dashboard()

@@ -460,23 +460,27 @@ impl HazardDef {
     /// 등장 뒤 `walked_m`만큼 걸었을 때의 중심 (x, z)와 진행 방향(rad, [`crate::vehicle::Motion`] 규칙: 0이면 -Z).
     /// 끝점을 지났는데 `remain_at_end`가 아니면 `None`(사라짐).
     pub fn pose_at(&self, walked_m: f32) -> Option<(Vec2, f32)> {
-        let points: Vec<Vec2> = self.path_m.iter().map(|point| Vec2::from(*point)).collect();
         let mut left = walked_m.max(0.0);
         let mut heading = 0.0;
-        for pair in points.windows(2) {
-            let segment = pair[1] - pair[0];
+        for pair in self.path_m.windows(2) {
+            let start = Vec2::from(pair[0]);
+            let segment = Vec2::from(pair[1]) - start;
             let length = segment.length();
             if length > 0.0 {
                 heading = (-segment.x).atan2(-segment.y);
             }
             if left <= length {
                 let t = if length > 0.0 { left / length } else { 0.0 };
-                return Some((pair[0] + segment * t, heading));
+                return Some((start + segment * t, heading));
             }
             left -= length;
         }
-        self.remain_at_end
-            .then(|| (*points.last().expect("checked two points"), heading))
+        self.remain_at_end.then(|| {
+            (
+                Vec2::from(*self.path_m.last().expect("checked two points")),
+                heading,
+            )
+        })
     }
 
     /// 중심·방향에서 이 객체가 차지하는 지면 직사각형.

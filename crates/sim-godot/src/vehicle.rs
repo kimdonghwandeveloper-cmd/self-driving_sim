@@ -19,6 +19,8 @@ use sim_core::scenario::result::{RESULT_DIR, ScenarioResult, save_result};
 use sim_core::scenario::run::{Control, Phase, ScenarioRun, ScenarioUpdate};
 use sim_core::session::{DriveCommand, DriveSession, QueueFull, TickReport};
 use sim_core::vehicle::state::{Gear, VehicleInput};
+use sim_core::world::pedestrians::{self, Pedestrians};
+use sim_core::world::route_evaluation::{RouteDriveEvaluator, RouteEvaluationMetrics};
 
 use crate::course::{
     build_course, build_course_with_patch_dir, course_dict, failure_dict, panic_message,
@@ -186,9 +188,10 @@ pub struct SimVehicle {
     last_error: String,
     warnings: Vec<String>,
     /// 경로 코스의 안내선 기반 주행 성과 및 CTE 평가기.
-    evaluator: Option<sim_core::world::route_evaluation::RouteDriveEvaluator>,
+    evaluator: Option<RouteDriveEvaluator>,
     elevation_notice: Option<&'static str>,
     far_terrain: Option<sim_core::world::elevation::RoadElevation>,
+    pedestrians: Pedestrians,
     /// 목표 도달 시그널을 이미 발행했는지 여부.
     goal_notified: bool,
     /// 키보드·게임패드 상태. `_ready`에서 만든다.
@@ -276,6 +279,16 @@ impl INode3D for SimVehicle {
                         }
                     }
                 }
+                if self.evaluator.is_some()
+                    && pedestrians::enabled(&config_dir).unwrap_or_else(|error| {
+                        let warning = format!("pedestrians.toml: {error} · 기본값 사용");
+                        godot_warn!("{warning}");
+                        self.warnings.push(warning);
+                        true
+                    })
+                {
+                    self.pedestrians = Pedestrians::new(session.course());
+                }
                 if let Some(surface) = session.elevation() {
                     match surface
                         .far_terrain(&repo_path(sim_core::world::elevation_tiles::CACHE_DIR))
@@ -358,11 +371,12 @@ impl INode3D for SimVehicle {
                     let motion = session.motion();
                     let vehicle_pos = glam::Vec2::new(motion.x_m, motion.z_m);
                     if let Some(evaluator) = self.evaluator.as_mut() {
+                        self.pedestrians.advance(motion, report.course_reset);
                         let collided = report.collided.is_some();
                         let _cte = evaluator.update(vehicle_pos, collided);
                         if evaluator.is_goal_reached() && !self.goal_notified {
                             self.goal_notified = true;
-                            let metrics = evaluator.finalize(vehicle_pos, 1.0 / 64.0);
+                            let metrics = route_metrics(evaluator, vehicle_pos, &self.pedestrians);
                             self.base_mut().emit_signal(
                                 "goal_reached",
                                 &[
@@ -529,20 +543,22 @@ impl SimVehicle {
         }
     }
 
-    /// (v1.10) 지금 보이는 보행자 대체 객체 `[{id, position: Vector3(x, 0, z), heading_rad, size: Vector3(폭, 높이, 앞뒤)}]`.
-    /// 시나리오가 없거나 등장 전·사라진 뒤면 빈 배열이다. 진행 방향 규칙은 차량과 같다(0이면 -Z).
+    /// 현재 보행자 `[{id, stride_m, position: Vector3(x, 높이, z), heading_rad, size: Vector3(폭, 높이, 앞뒤)}]`.
+    /// 지도 경로는 절차 보행자, 시나리오는 지정된 객체의 현재 자세를 반환한다.
     #[func]
     fn scenario_hazards(&self) -> VarArray {
-        let Some(run) = &self.run else {
-            return VarArray::new();
-        };
-        run.visible_hazards()
+        let hazards = self
+            .run
+            .as_ref()
+            .map_or_else(|| self.pedestrians.views(), ScenarioRun::visible_hazards);
+        hazards
             .into_iter()
             .map(|hazard| {
+                let height = self.road_height(hazard.center.x, hazard.center.y);
                 vdict! {
                     "id" => hazard.id.as_str(),
                     "stride_m" => hazard.stride_m,
-                    "position" => Vector3::new(hazard.center.x, 0.0, hazard.center.y),
+                    "position" => Vector3::new(hazard.center.x, height, hazard.center.y),
                     "heading_rad" => hazard.heading_rad,
                     "size" => Vector3::new(hazard.size_m[0], hazard.height_m, hazard.size_m[1]),
                 }
@@ -716,12 +732,13 @@ impl SimVehicle {
         }
     }
 
-    /// 장애물·연석과 접촉한 상태인지.
+    /// 장애물·연석 또는 경로 보행자와 접촉한 상태인지.
     #[func]
     fn in_contact(&self) -> bool {
         self.session
             .as_ref()
             .is_some_and(|session| session.contact().touching)
+            || self.pedestrians.touching()
     }
 
     /// 입석 시점 방향(`"front"`, `"rear"`, `"left"`, `"right"`).
@@ -825,11 +842,12 @@ impl SimVehicle {
             return vdict! { "active" => false };
         };
         let position = glam::Vec2::new(session.motion().x_m, session.motion().z_m);
-        let values = evaluator.finalize(position, 1.0 / 64.0);
+        let values = route_metrics(evaluator, position, &self.pedestrians);
         vdict! {
             "active" => true,
             "distance_m" => f64::from(values.distance_m),
             "impact_count" => values.impact_count as i64,
+            "pedestrian_collisions" => self.pedestrians.collisions as i64,
             "cte_m" => f64::from(evaluator.current_cte()),
             "remaining_m" => f64::from(values.remaining_to_goal_m),
             "goal_reached" => values.goal_reached,
@@ -853,9 +871,20 @@ impl SimVehicle {
             .as_ref()
             .map(|s| glam::Vec2::new(s.motion().x_m, s.motion().z_m))
             .unwrap_or(glam::Vec2::ZERO);
-        let metrics = evaluator.finalize(pos, 1.0 / 64.0);
+        let metrics = route_metrics(evaluator, pos, &self.pedestrians);
         GString::from(metrics.summary_korean().as_str())
     }
+}
+
+/// 장애물과 보행자가 같은 틱에 겹쳐도 각각 세어 계기판과 도착 보고에 반영한다.
+fn route_metrics(
+    evaluator: &RouteDriveEvaluator,
+    position: glam::Vec2,
+    pedestrians: &Pedestrians,
+) -> RouteEvaluationMetrics {
+    let mut metrics = evaluator.finalize(position, sim_core::session::DT);
+    metrics.impact_count += pedestrians.collisions;
+    metrics
 }
 
 impl SimVehicle {
