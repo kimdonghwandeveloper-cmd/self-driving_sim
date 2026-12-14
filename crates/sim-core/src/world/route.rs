@@ -627,18 +627,13 @@ pub fn build_route_course_detailed(
                 None => message.into(),
             }
         })?;
-        let walls = [
-            !builds.contains_key(&a) && ring_key(a).is_none(),
-            !builds.contains_key(&b) && ring_key(b).is_none(),
-        ];
         // 단순화한 교차로가 든 조각을 만들 수 없으면 그 교차로를 원인으로 본다.
-        let mut piece =
-            map::road_piece(&trimmed, &spec, walls).map_err(|message| {
-                match simplified.iter().find(|&&k| a < k && k < b) {
-                    Some(&k) => BuildFailure::at(route[k], message),
-                    None => message.into(),
-                }
-            })?;
+        let mut piece = map::road_piece(&trimmed, &spec).map_err(|message| {
+            match simplified.iter().find(|&&k| a < k && k < b) {
+                Some(&k) => BuildFailure::at(route[k], message),
+                None => message.into(),
+            }
+        })?;
         let styles: Vec<_> = route[a..=b]
             .windows(2)
             .map(|pair| {
@@ -857,7 +852,6 @@ fn build_junction(
     )?;
     let mut cut = BTreeMap::new();
     let mut stubs = Vec::new();
-    let mut closed_arms = Vec::new();
     for (k, &(neighbor, _)) in neighbors.iter().enumerate() {
         let (points, arm, cut_m) = (&polylines[k], arms[k], shape.cut_m[k]);
         // 잘라 낼 거리까지는 팔이 곧아야 도로 조각이 교차로 면 입구와 정확히 맞는다.
@@ -882,11 +876,6 @@ fn build_junction(
         cut.insert(neighbor, cut_m);
         if !route_neighbors.contains(&neighbor) {
             if settings.stub_length_m == 0.0 {
-                closed_arms.push(map::end_wall(
-                    center + arm.direction * cut_m,
-                    arm.direction,
-                    2.0 * (arm.half_width_m + spec.curb_thickness_m),
-                ));
                 continue;
             }
             let end = (cut_m + settings.stub_length_m).min(length);
@@ -894,7 +883,7 @@ fn build_junction(
             let way = neighbors[k].1;
             let style =
                 super::road_surface::RoadStyle::from_tags(way.highway().unwrap_or(""), &way.tags);
-            let mut stub = map::road_piece(&stub_points, spec, [false, true])?;
+            let mut stub = map::road_piece(&stub_points, spec)?;
             super::road_surface::style_piece(
                 &mut stub,
                 &[(center, style)],
@@ -917,7 +906,6 @@ fn build_junction(
             height_m: 0.25,
             kind: ColliderKind::Curb,
         })
-        .chain(closed_arms)
         .collect();
     // 정당한 접합 범위: 입구(잘라 낸 곳의 연석 바깥 모서리)까지와, 이웃한 팔의 연석 바깥선이 서로 갈라지는 곳까지.
     let outer = half + spec.curb_thickness_m;
@@ -1136,14 +1124,14 @@ mod tests {
                     .filter(|c| c.kind == ColliderKind::Wall)
                     .count()
             };
-            assert_eq!(walls(&without_stubs), walls(&built), "{name}");
+            assert_eq!((walls(&without_stubs), walls(&built)), (0, 0), "{name}");
             let result = follow_path(&without_stubs.course, &without_stubs.guide, 3.0);
             assert_eq!(result.impacts, 0, "{name}: {result:?}");
             assert!(result.remaining_m < 12.5, "{name}: {result:?}");
         }
     }
 
-    /// 경로 끝 목표 자세가 마지막 조각 끝 벽에서 차체 앞끝까지 5 m 여유인 곳에서 진행 방향을 향하고,
+    /// 경로 끝 목표 자세가 마지막 조각 끝에서 차체 앞끝까지 5 m 여유인 곳에서 진행 방향을 향하고,
     /// 연석·벽에 닿지 않는지 확인한다(4-6 경로 끝 목표 표시).
     #[test]
     fn route_goal_sits_before_end_wall() {

@@ -3,7 +3,7 @@
 //! 경로가 원형 way를 지나는 구간은 일반 교차로 대신 다음을 만든다. 형상 임시값은 모두 **실측이 아니다**.
 //! - 원형 차로: 고리 노드로 맞춘 원(중심·반지름)에 코스 도로 폭의 닫힌 노면 띠. 안쪽 가장자리에 중앙 섬 연석 고리.
 //! - 진입·진출구: 경로가 들어오고 나가는 팔의 도로 가장자리와 바깥 원을 모서리 원호로 잇는 입구 면과 연석.
-//! - 다른 팔: 입구가 열린 입구와 겹치지 않고 곁가지가 경로 팔과 겹치지 않으면 곁가지(끝 벽)를 만들고, 아니면 막는다.
+//! - 다른 팔: 입구가 열린 입구와 겹치지 않고 곁가지가 경로 팔과 겹치지 않으면 곁가지(끝이 열림)를 만들고, 아니면 막는다.
 //! - 바깥 연석: 열린 입구 구간을 뺀 바깥 원.
 //! - 안내선: 진입 팔 → 접선 원호 → 원형 차로 중심선(경로가 지나는 방향) → 접선 원호 → 진출 팔.
 
@@ -729,9 +729,7 @@ pub(super) fn build_roundabout(
         let length = road_geom::polyline_length(points);
         let end = (cut + settings.stub_length_m.max(MIN_PIECE_LENGTH_M)).min(length);
         let near = trim(points, cut, length - end).ok()?;
-        map::road_piece(&near, spec, [false, false])
-            .ok()
-            .map(|p| p.outline)
+        map::road_piece(&near, spec).ok().map(|p| p.outline)
     };
     let mut blocked: Vec<Vec<Vec2>> = [
         route_arm_outline(&entry_points, mouths[0].cut_m),
@@ -766,7 +764,7 @@ pub(super) fn build_roundabout(
                 let length = road_geom::polyline_length(&points);
                 let end = (mouth.cut_m + settings.stub_length_m).min(length);
                 let Ok(mut stub) = trim(&points, mouth.cut_m, length - end)
-                    .and_then(|p| map::road_piece(&p, spec, [false, true]))
+                    .and_then(|p| map::road_piece(&p, spec))
                 else {
                     continue;
                 };

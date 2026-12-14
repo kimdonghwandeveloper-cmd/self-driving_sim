@@ -85,7 +85,7 @@ impl RoadStyle {
     }
 }
 
-/// 형상을 다시 필렛하지 않고 재질 경계에서만 기존 띠를 나눈다. 끝 벽은 연석과 무관하게 유지한다.
+/// 형상을 다시 필렛하지 않고 재질 경계에서만 기존 띠를 나눈다. 도로 끝은 열려 있다.
 pub fn style_piece(piece: &mut RoadPiece, spans: &[(Vec2, RoadStyle)], width: f32, curb: f32) {
     let Some(&(_, initial)) = spans.first() else {
         return;
@@ -219,15 +219,14 @@ mod tests {
 
     /// 직선의 중간 OSM 노드가 필렛 단순화로 사라져도 재질·연석·주행 저항 경계는 유지한다.
     #[test]
-    fn mixed_road_keeps_exact_surface_boundary_and_end_walls() {
+    fn mixed_road_keeps_exact_surface_boundary_and_open_ends() {
         let spec = RoadSpec {
             width_m: 5.0,
             curb_thickness_m: 0.3,
             vehicle_min_radius_m: 5.0,
             arc_step_deg: 3.0,
         };
-        let mut piece =
-            map::road_piece(&[Vec2::ZERO, Vec2::X * 100.0], &spec, [true, true]).unwrap();
+        let mut piece = map::road_piece(&[Vec2::ZERO, Vec2::X * 100.0], &spec).unwrap();
         let style = |name: &str| {
             RoadStyle::from_tags(
                 "service",
@@ -255,7 +254,7 @@ mod tests {
                 .iter()
                 .filter(|c| c.kind == ColliderKind::Wall)
                 .count(),
-            2
+            0
         );
         assert!(
             piece

@@ -31,6 +31,7 @@ func _run() -> void:
 		for area in data.areas:
 			ok = ok and area.get("surface") == "sand"
 		mesh.build(data)
+		ok = ok and mesh.get_node_or_null("Colliders_wall") == null
 		var material_count := 0
 		var sand: Material
 		for node in mesh.get_children():
