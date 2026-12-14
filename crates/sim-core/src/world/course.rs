@@ -165,6 +165,9 @@ pub struct BuildingDef {
     pub kind: String,
     /// 건물 높이 (m).
     pub height_m: f32,
+    /// 외벽 유형과 창문 행 수(표시 전용).
+    pub facade: &'static str,
+    pub levels: u16,
     /// 실제 높이/층수 태그가 없어 기본값으로 추정되었는지 여부.
     pub is_estimated: bool,
     /// 바닥면 윤곽 2D 꼭짓점 목록 (지면 x, z 좌표계).

@@ -139,6 +139,15 @@ func _buildings(buildings: Array) -> void:
 		var roof_y := height
 		if _terrain != null:
 			roof_y += _terrain.foundation_top(footprint)
+		var style := str(building.get("facade", building.get("kind", "residential")))
+		var seed_id := str(building.get("id", "")).hash()
+		var tint := _facade_tint(style).darkened((seed_id % 13) * 0.01)
+		var floors := maxf(1.0, float(building.get("levels", roundf(height / 3.0))))
+		var bay := (5.8 if style == "industrial" else 2.8) + (seed_id % 7) * 0.12
+		var entrance := 0
+		for i in range(1, n):
+			if footprint[i].distance_to(footprint[(i + 1) % n]) > footprint[entrance].distance_to(footprint[(entrance + 1) % n]):
+				entrance = i
 
 		# 1. 벽면 (수직 쿼드 및 UV 좌표 매핑)
 		for i in range(n):
@@ -153,20 +162,17 @@ func _buildings(buildings: Array) -> void:
 			var wall_len := edge.length()
 			var normal := Vector3(edge.z, 0, -edge.x).normalized()
 
-			# 두 개의 삼각형으로 벽면 사각형 구성
-			var uvs := [
-				Vector2(0, 0),
-				Vector2(wall_len / 4.0, 0),
-				Vector2(wall_len / 4.0, height / 3.0),
-				Vector2(0, 0),
-				Vector2(wall_len / 4.0, height / 3.0),
-				Vector2(0, height / 3.0)
-			]
-			var wall_verts := [a, b, b_top, a, b_top, a_top]
-			for idx in range(6):
+			# 기초가 경사져도 층 구분선은 수평이다. 가장 긴 벽에만 출입구를 둔다.
+			var columns := maxi(1, roundi(wall_len / bay))
+			var door := seed_id % columns if i == entrance else -1
+			for vertex: Vector3 in [a, b, b_top, a, b_top, a_top]:
+				var u := columns if vertex == b or vertex == b_top else 0
+				var v := (vertex.y - (roof_y - height)) * floors / height
 				wall_tool.set_normal(normal)
-				wall_tool.set_uv(uvs[idx])
-				wall_tool.add_vertex(wall_verts[idx])
+				wall_tool.set_color(tint.srgb_to_linear())
+				wall_tool.set_uv(Vector2(u, v))
+				wall_tool.set_uv2(Vector2(door, 1 if style == "commercial" else 0))
+				wall_tool.add_vertex(vertex)
 				wall_count += 1
 
 		# 2. 지붕 (다각형 삼각분할)
@@ -191,14 +197,19 @@ func _buildings(buildings: Array) -> void:
 		roof_node.material_override = material(Color("5f6368"))
 		add_child(roof_node)
 
-## 3D 건물 외벽용 콘크리트 무광 재질을 생성한다.
-func _building_wall_material() -> StandardMaterial3D:
-	var mat := StandardMaterial3D.new()
-	mat.albedo_color = Color("b4b8b6")
-	mat.roughness = 0.85
-	mat.metallic = 0.05
-	mat.specular_mode = StandardMaterial3D.SPECULAR_SCHLICK_GGX
-	mat.shading_mode = StandardMaterial3D.SHADING_MODE_PER_PIXEL
+## 건물 용도별 외장재의 기본색을 고른다.
+func _facade_tint(style: String) -> Color:
+	match style:
+		"apartments": return Color("e1dfd6")
+		"school": return Color("bd8263")
+		"industrial": return Color("91a6b4")
+		"commercial": return Color("b0b9bc")
+		_: return Color("d5bfa6")
+
+## 창문·층·출입구를 한 벽 배치의 좌표에서 그린다.
+func _building_wall_material() -> ShaderMaterial:
+	var mat := ShaderMaterial.new()
+	mat.shader = preload("res://presentation/building_facade.gdshader")
 	return mat
 
 ## 지붕 다각형을 2D 귀 잘라내기(Ear-clipping)로 삼각분할하여 꼭짓점 목록을 반환한다.

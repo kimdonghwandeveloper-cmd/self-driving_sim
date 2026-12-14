@@ -139,6 +139,8 @@ pub fn course_dict(course: &CourseDef) -> VarDictionary {
                 "id" => building.id.as_str(),
                 "name" => building.name.as_str(),
                 "kind" => building.kind.as_str(),
+                "facade" => building.facade,
+                "levels" => i64::from(building.levels),
                 "height_m" => building.height_m,
                 "is_estimated" => building.is_estimated,
                 "footprint" => &footprint,
