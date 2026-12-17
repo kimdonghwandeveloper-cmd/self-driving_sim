@@ -4,6 +4,8 @@ extends Node3D
 const Drive = preload("res://presentation/drive_screen.tscn")
 const Map = preload("res://presentation/map_screen.tscn")
 const Menu = preload("res://presentation/menu_screen.tscn")
+## 지도 생성 기능을 다시 공개할 때 두 화면의 진입 버튼을 함께 복원한다.
+const SHOW_MAP_PICKER := false
 var screen: Node
 var back_button := Button.new()
 
@@ -32,6 +34,7 @@ func _show_menu() -> void:
 	back_button.hide()
 	screen = Menu.instantiate()
 	add_child(screen)
+	screen.map_button.visible = SHOW_MAP_PICKER
 	screen.drive_requested.connect(_show_drive)
 	screen.map_requested.connect(_show_map)
 	screen.quit_requested.connect(_quit)
@@ -46,6 +49,8 @@ func _show_drive(course: String) -> void:
 	screen.map_requested.connect(_show_map)
 	screen.menu_requested.connect(_show_menu)
 	screen.start(course)
+	if is_instance_valid(screen.arrival_panel):
+		screen.arrival_panel.map_button.visible = SHOW_MAP_PICKER
 
 ## 외부 요청을 하지 않는 지도 화면을 연다.
 func _show_map() -> void:

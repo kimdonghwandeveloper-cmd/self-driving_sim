@@ -56,6 +56,7 @@ func _run() -> void:
 	vehicle.emit_signal("goal_reached", 420.0, 0.2, 0.5, 0)
 	await process_frame
 	ok = ok and drive.arrival_panel.lines.text.contains("2 / 2")
+	ok = ok and not drive.arrival_panel.map_button.visible
 	vehicle.emit_signal("course_reset")
 	ok = ok and stops.served == 0
 	print("YEOSU SHUTTLE ", ok, " 보행자 ", people.size(), " 길이 ", data.route.distances_m[-1])
