@@ -121,6 +121,7 @@ pub fn course_dict(course: &CourseDef) -> VarDictionary {
     let colliders: VarArray = course
         .colliders
         .iter()
+        .filter(|collider| collider.height_m > 0.0)
         .map(|collider| {
             vdict! {
                 "kind" => collider_kind(collider.kind),

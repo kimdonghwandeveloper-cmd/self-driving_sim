@@ -5,6 +5,7 @@ use glam::Vec2;
 use serde::Deserialize;
 
 use super::course::{CourseDef, StripKind};
+use super::road_polygons::{PolygonIndex, RoadLine};
 use crate::scenario::{
     HazardDef,
     run::{HazardView, PedestrianReaction},
@@ -63,6 +64,45 @@ impl Walker {
 }
 
 impl Pedestrians {
+    /// 보행 중심선을 1 m 이하 간격으로 검사해 차량 노면을 만나면 끊고 가장 긴 구간에서 왕복한다.
+    pub fn on_walkways(course: &CourseDef, lines: &[RoadLine]) -> Self {
+        let polygons: Vec<_> = course.areas.iter().map(|a| a.boundary.clone()).collect();
+        let road = PolygonIndex::new(&polygons);
+        let mut result = Self::default();
+        for line in lines {
+            let mut path = Vec::new();
+            let mut best = Vec::new();
+            for pair in line.points.windows(2) {
+                let steps = pair[0].distance(pair[1]).ceil() as usize;
+                for i in 0..steps {
+                    let p = pair[0].lerp(pair[1], i as f32 / steps as f32);
+                    if [Vec2::ZERO, Vec2::X, -Vec2::X, Vec2::Y, -Vec2::Y]
+                        .iter()
+                        .any(|offset| road.contains(p + *offset))
+                    {
+                        if path.len() > best.len() {
+                            best = std::mem::take(&mut path);
+                        }
+                        path.clear();
+                    } else {
+                        path.push(p);
+                    }
+                }
+            }
+            if path.len() > best.len() {
+                best = path;
+            }
+            if best.len() >= 10 {
+                let seed = best[0].x.to_bits().wrapping_mul(16777619) ^ best[0].y.to_bits();
+                result.add("walk", best, seed);
+            }
+            if result.walkers.len() == 32 {
+                break;
+            }
+        }
+        result
+    }
+
     /// 경로 거리별로 보행 구간을 나누고 교차로 진입 직전 횡단을 추가한다.
     pub fn new(course: &CourseDef) -> Self {
         let mut result = Self::default();

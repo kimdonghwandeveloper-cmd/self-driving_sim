@@ -151,6 +151,8 @@ func _populate_courses() -> void:
 			var label := "지도: " + str(file.label)
 			if file.course == preload("res://presentation/drive_screen.gd").YEOSU_PARK_COURSE:
 				label = "여수 엑스포 ~ 소노캄 여수 · 자유 주행"
+			elif file.course == preload("res://presentation/drive_screen.gd").YEOSU_SHUTTLE_COURSE:
+				label = "여수 셔틀 · 국제관 → 아쿠아플라넷 → 여수신항 → 소노캄"
 			_add_course(label, str(file.course))
 	if ClassDB.class_exists("SimScenario"):
 		for file in ClassDB.class_call_static("SimScenario", "scenario_files"):

@@ -256,10 +256,16 @@ impl INode3D for SimVehicle {
                         }
                     }
                     self.evaluator =
-                        sim_core::world::route_evaluation::RouteDriveEvaluator::load_map_file(
-                            &resolved,
-                        )
-                        .ok();
+                        RouteDriveEvaluator::load_map_file(&resolved)
+                            .ok()
+                            .or_else(|| {
+                                let course = session.course();
+                                RouteDriveEvaluator::from_course(
+                                    course,
+                                    &course.route_guidance.points,
+                                )
+                                .ok()
+                            });
                     if session.elevation().is_none()
                         && let Some(evaluator) = &self.evaluator
                         && evaluator.elevation_requested()
@@ -279,7 +285,11 @@ impl INode3D for SimVehicle {
                         }
                     }
                 }
-                if self.evaluator.is_some()
+                let park = matches!(
+                    course_str.trim(),
+                    "map:assets/maps/yeosu/park.toml" | "map:assets/maps/yeosu/shuttle.toml"
+                );
+                if (park || self.evaluator.is_some())
                     && pedestrians::enabled(&config_dir).unwrap_or_else(|error| {
                         let warning = format!("pedestrians.toml: {error} · 기본값 사용");
                         godot_warn!("{warning}");
@@ -287,7 +297,19 @@ impl INode3D for SimVehicle {
                         true
                     })
                 {
-                    self.pedestrians = Pedestrians::new(session.course());
+                    self.pedestrians = if park {
+                        match sim_core::world::road_polygons::walking_lines(&repo_path(
+                            "assets/maps/yeosu/roads.json",
+                        )) {
+                            Ok(lines) => Pedestrians::on_walkways(session.course(), &lines),
+                            Err(error) => {
+                                self.fail(error);
+                                return;
+                            }
+                        }
+                    } else {
+                        Pedestrians::new(session.course())
+                    };
                 }
                 if let Some(surface) = session.elevation() {
                     match surface
@@ -370,8 +392,8 @@ impl INode3D for SimVehicle {
                 if let Some(session) = self.session.as_ref() {
                     let motion = session.motion();
                     let vehicle_pos = glam::Vec2::new(motion.x_m, motion.z_m);
+                    self.pedestrians.advance(motion, report.course_reset);
                     if let Some(evaluator) = self.evaluator.as_mut() {
-                        self.pedestrians.advance(motion, report.course_reset);
                         let collided = report.collided.is_some();
                         let _cte = evaluator.update(vehicle_pos, collided);
                         if evaluator.is_goal_reached() && !self.goal_notified {

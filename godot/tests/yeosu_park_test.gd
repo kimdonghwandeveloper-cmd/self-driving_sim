@@ -28,6 +28,7 @@ func _run() -> void:
 			"ThemeHall", "Venezia", "UTopMarina", "SonoCalm", "ThemeFins", "HarbourRails",
 			"SonoEntrance", "StreetFurniture", "SouthPaint", "ExpoSquare", "AquaSquare", "HotelCourt",
 			"PortApron", "AquaRibbon", "MemorialCrown", "SonoPodium", "PierParking", "BridgeCables",
+			"HotelCrossings", "CrossingSigns",
 			"ConventionCourt", "PebbleBeach", "FerryPier", "BigOStage", "SuniPromenade", "AquariumShade",
 			"AirportBusBay", "TrafficIslands", "ExpoGarden", "SonoAnnex", "SonoArcade", "CoastGuard", "PortJetty"]:
 		if not bg.has_node(key):
@@ -155,6 +156,9 @@ func _capture(drive: Drive, dir: String) -> bool:
 	drive.get_world_3d().environment.fog_density = 0.00016
 	camera.fov = 52
 	for view in [["park", Vector3(-490, 760, 860), Vector3(60, 0, 450)],
+			["stop", Vector3(-132, 5, 511), Vector3(-119, 1, 521)],
+			["crossing", Vector3(-182, 4, 237), Vector3(-192, 0, 254)],
+			["odong", Vector3(152, 10, 909), Vector3(191, 0, 939)],
 			["coast", Vector3(330, 255, 735), Vector3(-54, 0, 348)],
 			["south", Vector3(245, 164, 693), Vector3(430, 0, 930)],
 			["bridge", Vector3(-41, 1.65, 147), Vector3(44, 8, 209)],

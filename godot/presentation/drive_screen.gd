@@ -14,6 +14,8 @@ const YEOSU_ELEVATION_COURSE := "map:testdata/yeosu-expo/elevation-course.toml"
 ## 사용자 제작 맵의 도로 면을 그대로 노면·연석으로 쓰는 여수 코스. 배경 GLB와 같은 원점을 쓴다.
 const YEOSU_CUSTOM_ROADS_COURSE := "map:testdata/yeosu-expo/custom-roads.toml"
 const YEOSU_PARK_COURSE := "map:assets/maps/yeosu/park.toml"
+const YEOSU_SHUTTLE_COURSE := "map:assets/maps/yeosu/shuttle.toml"
+const YeosuStops = preload("res://presentation/yeosu_stops.gd")
 const YeosuLanes = preload("res://presentation/yeosu_lanes.gd")
 const WALK_NOTICE := "보행 전용 구역 진입 · 즉시 정차하세요"
 ## 내 맵 도로 코스에서 차가 도로 면 밖(열린 막다른 끝 너머)에 있을 때 HUD에 보일 안내와 도로 면 격자 칸 크기(m).
@@ -111,6 +113,7 @@ var ground := MeshInstance3D.new()
 ## 도로 이탈 판정용 도로 면 격자(칸 → 그 칸에 걸친 면 다각형 목록). 내 맵 도로 코스에서만 채운다.
 var road_cells := {}
 var park_lanes: YeosuLanes
+var park_stops: YeosuStops
 ## 실제 상태를 표시하는 전용 계기판.
 var dashboard: Control
 var route_overlay: RouteOverlay
@@ -127,7 +130,7 @@ func start(course_name: String, force_preview: bool = false) -> void:
 		vehicle = _make_vehicle(FALLBACK_COURSE)
 	_ui()
 	if vehicle.has_signal("goal_reached"):
-		vehicle.connect("goal_reached", _on_goal_reached)
+		vehicle.connect("goal_reached", _on_goal_reached, CONNECT_DEFERRED)
 	if not bool(vehicle.call("is_ready")):
 		_fail(str(vehicle.call("last_error")))
 		return
@@ -155,10 +158,14 @@ func start(course_name: String, force_preview: bool = false) -> void:
 	if not is_preview and fallback_notice.is_empty():
 		if course_name in [YEOSU_COURSE, YEOSU_CUSTOM_ROADS_COURSE]:
 			bounds = _add_yeosu_background(bounds)
-		elif course_name == YEOSU_PARK_COURSE:
+		elif course_name in [YEOSU_PARK_COURSE, YEOSU_SHUTTLE_COURSE]:
 			var park := load("res://assets/maps/yeosu-expo/park.glb") as PackedScene
 			bounds = _add_yeosu_background(bounds, park)
 			_finish_park(scene_content.get_node("YeosuBackground"), course_mesh)
+			park_stops = YeosuStops.new()
+			scene_content.add_child(park_stops)
+			park_stops.build()
+			vehicle.connect("course_reset", park_stops.reset)
 			ground.material_override = CourseMesh.material(Color("619eb6"))
 			ground.position.y = -0.6
 			# 항만 수면이 주행 카메라의 원거리 절단면 안에서 끊기지 않게 한다.
@@ -166,7 +173,7 @@ func start(course_name: String, force_preview: bool = false) -> void:
 		elif course_name.begins_with(CONVENTION_PREFIX):
 			var convention_background := load(CONVENTION_BACKGROUND_PATH) as PackedScene
 			bounds = _add_yeosu_background(bounds, convention_background)
-	if course_name in [YEOSU_CUSTOM_ROADS_COURSE, YEOSU_PARK_COURSE] and fallback_notice.is_empty():
+	if (course_name == YEOSU_CUSTOM_ROADS_COURSE or park_lanes != null) and fallback_notice.is_empty():
 		_index_road_areas(data)
 	_fit_ground(bounds)
 	visual = Visual.new()
@@ -414,6 +421,11 @@ func _ui() -> void:
 	arrival_panel.map_requested.connect(map_requested.emit)
 	arrival_panel.menu_requested.connect(menu_requested.emit)
 
+## 셔틀 운행 코스에서만 완료된 물리 틱을 기준으로 승하차 정차를 센다.
+func _physics_process(_delta: float) -> void:
+	if park_stops != null and current_course == YEOSU_SHUTTLE_COURSE and failure.is_empty():
+		park_stops.advance(vehicle.position, vehicle.call("speed_mps"), vehicle.call("tick_count"))
+
 ## 읽기 함수만 호출해 주행 상태를 표시한다.
 func _process(_delta: float) -> void:
 	if not failure.is_empty() or not is_instance_valid(vehicle):
@@ -485,6 +497,9 @@ func _refresh_dashboard(lane := "") -> void:
 			"alert": "\n".join(alerts),
 		})
 	dashboard.update_vehicle(vehicle.position, vehicle.rotation.y)
+	if park_stops != null and current_course == YEOSU_SHUTTLE_COURSE:
+		dashboard.route_hint.text = park_stops.hint(vehicle.position, dashboard.minimap.cross_track_m)
+		dashboard.route_hint.visible = true
 	if is_instance_valid(route_overlay):
 		route_overlay.update_progress(dashboard.minimap.progress_m)
 
@@ -709,6 +724,8 @@ func _on_goal_reached(elapsed_s: float, avg_cte_m: float, max_cte_m: float, impa
 		"max_cte_m": max_cte_m,
 		"impacts": impacts,
 	})
+	if park_stops != null and current_course == YEOSU_SHUTTLE_COURSE:
+		arrival_panel.lines.text += "\n중간 정류장 정차 %d / 2" % park_stops.served
 
 ## 시나리오·노면 안내 전환과 미리보기 키를 처리한다. 주행 입력은 만들지 않는다.
 func _unhandled_key_input(event: InputEvent) -> void:
