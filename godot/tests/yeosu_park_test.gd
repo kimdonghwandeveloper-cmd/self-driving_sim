@@ -24,7 +24,10 @@ func _run() -> void:
 		return
 	var bg := drive.scene_content.get_node("YeosuBackground")
 	var ok := true
-	for key in ["YeosuConvention/InternationalPavilion", "Memorial", "WeatherMuseum", "AquaWest", "ThemeHall", "Venezia", "UTopMarina", "SonoCalm"]:
+	for key in ["YeosuConvention/InternationalPavilion", "Memorial", "WeatherMuseum", "AquaWest",
+			"ThemeHall", "Venezia", "UTopMarina", "SonoCalm", "ThemeFins", "HarbourRails",
+			"SonoEntrance", "StreetFurniture", "SouthPaint", "ExpoSquare", "AquaSquare", "HotelCourt",
+			"PortApron", "AquaRibbon", "MemorialCrown", "SonoPodium", "PierParking", "BridgeCables"]:
 		if not bg.has_node(key):
 			printerr("누락 건물: ", key)
 			ok = false
@@ -71,7 +74,8 @@ func _connected(drive: Drive, start: Vector3) -> bool:
 ## 지상 건물 벽의 아래 모서리를 1 m 간격으로 표본화해 노면을 침범하지 않는지 확인한다.
 func _clear_buildings(drive: Drive, bg: Node) -> bool:
 	for node: MeshInstance3D in bg.find_children("*", "MeshInstance3D", true, false):
-		if node.name in ["PlazaPaving", "ExpoShore", "Mainland", "ThemeIsland"] or str(node.name).begins_with("BridgeDeck"):
+		# 노면·광장·교량 바닥·차선처럼 윗면이 지면과 같은 표시는 장애물이 아니다.
+		if (node.global_transform * node.get_aabb()).end.y < 0.1:
 			continue
 		var faces := node.mesh.get_faces()
 		for i in range(0, faces.size(), 3):
@@ -90,7 +94,7 @@ func _clear_buildings(drive: Drive, bg: Node) -> bool:
 
 ## 전체 범위와 남측 호텔·해안 연결부를 실제 배경에서 촬영한다.
 func _capture(drive: Drive, dir: String) -> bool:
-	for layer in drive.find_children("*", "CanvasLayer", true, false):
+	for layer in root.find_children("*", "CanvasLayer", true, false):
 		layer.visible = false
 	var camera := Camera3D.new()
 	drive.add_child(camera)
@@ -100,7 +104,14 @@ func _capture(drive: Drive, dir: String) -> bool:
 	camera.fov = 52
 	for view in [["park", Vector3(-490, 760, 860), Vector3(60, 0, 450)],
 			["coast", Vector3(330, 255, 735), Vector3(-54, 0, 348)],
-			["south", Vector3(245, 164, 693), Vector3(430, 0, 930)]]:
+			["south", Vector3(245, 164, 693), Vector3(430, 0, 930)],
+			["bridge", Vector3(-41, 1.65, 147), Vector3(44, 8, 209)],
+			["theme", Vector3(54, 1.65, 247), Vector3(110, 8, 230)],
+			["aqua", Vector3(-125, 1.65, 426), Vector3(-70, 13, 506)],
+			["memorial", Vector3(-181, 1.65, 241), Vector3(-253, 15, 235)],
+			["hotels", Vector3(97, 1.65, 673), Vector3(219, 35, 573)],
+			["port", Vector3(385, 1.65, 911), Vector3(306, 21, 852)],
+			["sono", Vector3(381, 1.65, 905), Vector3(485, 31, 917)]]:
 		camera.position = view[1]
 		camera.look_at(view[2])
 		for frame in 5:

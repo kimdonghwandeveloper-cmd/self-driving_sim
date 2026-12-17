@@ -22,4 +22,27 @@
   배경으로 중복 내보내지 않는다. 국제관은 `yeosu_convention.gd`가 별도로 배치한다.
 - `godot/tests/yeosu_park_test.gd`는 메뉴 진입, 주요 지점 노면 연결, 건물 하단 침범,
   정차 상태에서 출발을 검사한다. 그래픽 모드에서 `-- --capture=<기존 폴더>`를 붙이면
-  `park.png`, `coast.png`, `south.png`를 저장한다.
+  조감도 `park.png`, `coast.png`, `south.png`와 비교용 시점 7장을 저장한다.
+
+## 거리뷰 비교 기준
+
+표의 좌표는 네이버 거리뷰의 촬영 위치를 코스 원점 기준 미터로 반올림한 값이다.
+날짜가 다른 장면을 조합한 교육용 근사 지도이며 사진·파노라마 자체는 배포하지 않는다.
+`yeosu_park_test.gd`의 비교 카메라는 이 좌표에서 높이 1.65 m로 건물을 바라본다.
+화각과 높이, 건축 치수, 도색·가로수 간격은 실측값이 아니다.
+
+| 시점 | X, Z | 촬영일 | 네이버 파노라마 ID | 반영 요소 |
+| --- | --- | --- | --- | --- |
+| bridge | -41, 147 | 2012-05-03 | `7O4cp-rrmDr1hokpIQgnEw` | 여니교 판석·가장자리·난간 |
+| theme | 54, 247 | 2012-05-03 | `MNVKBY2k_Y_DiEpXv2lyTA` | 주제관 수직 외피와 그늘막 |
+| memorial | -181, 241 | 2012-05-03 | `MCTdeedlTAA9E0s0l5jpNw` | 기념관 상단 철골 |
+| aqua | -125, 426 | 2012-05-03 | `XYVZnrmW8hX_RtWUt49vYA` | 아쿠아플라넷 어두운 외장과 붉은 띠 |
+| hotels | 97, 673 | 2025-05-13 | `szA4oBYnS-5OJ1LG8ZqIlw` | 호텔 쪽 천막과 횡단부 |
+| port | 385, 911 | 2025-05-13 | `Gztuf55D8Qjm8hritXZLIQ` | 여수신항 도로 경계와 식재 |
+| sono | 381, 905 | 2025-05-13 | `Th7zAW7BsFZeRKMwEIo3Fg` | 소노캄 저층 곡면·상단부 |
+
+소노캄 회차부(`Aziytpscmr9AIlclJ3_WvQ`, 2026-02-06), 유탑마리나
+(`Z7jEByTPPF9-N_9SOrRqOQ`, 2025-05-13), 베네치아(`3vlM8ZNWz-hfqQmF3AuUSw`,
+2023-12-24)도 외관 참고용으로 사용했다. 2012년 사진에 없는 신축 시설은 OSM 윤곽과
+임시 높이를 유지한다. 노면·연석의 물리 형상은 `roads.json`이 계속 담당하며,
+`park.glb`의 표식과 시설물은 시각 참고용이다.

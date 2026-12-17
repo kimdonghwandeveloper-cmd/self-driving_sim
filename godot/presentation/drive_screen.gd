@@ -155,10 +155,11 @@ func start(course_name: String, force_preview: bool = false) -> void:
 		elif course_name == YEOSU_PARK_COURSE:
 			var park := load("res://assets/maps/yeosu-expo/park.glb") as PackedScene
 			bounds = _add_yeosu_background(bounds, park)
+			_finish_park(scene_content.get_node("YeosuBackground"), course_mesh)
 			ground.material_override = CourseMesh.material(Color("619eb6"))
 			ground.position.y = -0.6
 			# 항만 수면이 주행 카메라의 원거리 절단면 안에서 끊기지 않게 한다.
-			bounds = bounds.grow(1500.0)
+			bounds = bounds.grow(3500.0)
 		elif course_name.begins_with(CONVENTION_PREFIX):
 			var convention_background := load(CONVENTION_BACKGROUND_PATH) as PackedScene
 			bounds = _add_yeosu_background(bounds, convention_background)
@@ -242,6 +243,34 @@ func on_road(position_3d: Vector3) -> bool:
 		if Geometry2D.is_point_in_polygon(point, polygon):
 			return true
 	return false
+
+## 항만·광장·교량의 포장과 시설명을 통합 맵에만 적용한다.
+func _finish_park(park: Node3D, course_mesh: Node3D) -> void:
+	var plaza := CourseMesh.textured("pavers", Color("938e84"), Color("e4dfcf"), 9.0)
+	var apron := CourseMesh.textured("concrete", Color("8e9292"), Color("bfc3be"), 9.0)
+	for key in ["ExpoSquare", "AquaSquare", "HotelCourt", "PortApron"]:
+		var node := park.get_node(key) as MeshInstance3D
+		node.material_override = apron if key == "PortApron" else plaza
+	var paving := ShaderMaterial.new()
+	paving.shader = preload("res://presentation/yeosu_roads.gdshader")
+	for node in course_mesh.get_children():
+		if node.has_meta("road_surface"):
+			node.material_override = paving
+	for sign in [
+		["AQUA PLANET", Vector3(-43, 15, 507), 140.0, 0.035],
+		["여수세계박람회 기념관", Vector3(-222, 10, 264), 54.0, 0.023],
+		["SONO CALM", Vector3(480, 85, 918), -144.0, 0.048],
+		["VENEZIA", Vector3(212, 57, 606.5), -15.0, 0.045],
+		["UTOP MARINA", Vector3(123, 70, 725), 157.0, 0.028],
+	]:
+		var label := Label3D.new()
+		label.text = sign[0]
+		label.position = sign[1]
+		label.rotation_degrees.y = sign[2]
+		label.font_size = 64
+		label.pixel_size = sign[3]
+		label.outline_size = 5
+		park.add_child(label)
 
 ## 시각 배경을 원점에 배치하고, 바닥이 배경 도로를 덮지 않도록 높이와 범위를 맞춘다.
 func _add_yeosu_background(bounds: Rect2, background_scene: PackedScene = YEOSU_BACKGROUND) -> Rect2:
