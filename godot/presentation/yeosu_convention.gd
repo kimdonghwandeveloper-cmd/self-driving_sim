@@ -4,6 +4,7 @@ extends Node3D
 
 const ORIGIN := Vector3(-211.7, 0, 26.55)
 const ANGLE := -0.604
+const GALLERY := preload("res://assets/maps/yeosu-expo/yeosu-gallery.glb")
 const STEEL := Color("e2e5e4")
 const GLASS := Color("395566")
 const PANEL := Color("aeb8bc")
@@ -24,14 +25,10 @@ func install(background: Node3D) -> void:
 	if buildings:
 		_remove_old_halls(buildings)
 	# 통로에 면한 네 동과 외곽 전시동. 서측 연결로와 중앙 횡단로는 지상에서 비운다.
-	_hall(-52, -20, -130, -18, 18)
 	_hall(-108, -73, -130, -91, 17)
 	_hall(-165, -126, -129, -22, 16)
-	_hall(-53, -20, 24, 129, 17)
 	_hall(-92, -70, 24, 123, 15)
-	_hall(20, 54, -130, -8, 17)
 	_hall(75, 105, -126, -14, 17)
-	_hall(20, 52, 27, 129, 16)
 	_convention_hall()
 	_gallery()
 	_crosswalk()
@@ -131,38 +128,21 @@ func _convention_hall() -> void:
 	_sign("여수엑스포컨벤션센터", Vector3(92, 9, 131.2), 0, 0.038)
 	_sign("C", Vector3(19.7, 10, 44), -PI / 2, 0.105)
 
-## 225 × 40 m 행사 구역에 218 × 30.7 m 천장과 측면 트러스를 두고 교차 통로에는 기둥을 생략한다.
+## 거리뷰에 맞춘 국제관 네 동과 갤러리는 Blender 모형으로만 표시한다.
 func _gallery() -> void:
-	var ceiling := MeshInstance3D.new()
-	ceiling.name = "DigitalGallery"
-	var screen := BoxMesh.new()
-	screen.size = Vector3(30.7, 0.45, 218)
-	ceiling.mesh = screen
-	ceiling.position.y = 22.25
-	var mat := StandardMaterial3D.new()
-	mat.albedo_color = DARK
-	mat.roughness = 0.95
-	ceiling.material_override = mat
-	add_child(ceiling)
-	for side in [-1, 1]:
-		for y in [21.8, 24.2]:
-			_box(Vector3(side * 15.6, y, 0), Vector3(0.55, 0.52, 225), STEEL)
-		for i in 45:
-			var z := -112.5 + i * 5
-			var a := Vector3(side * 15.6, 21.8, z)
-			var b := Vector3(side * 15.6, 24.2, z + 2.5)
-			_beam(a, b, 0.21)
-			_beam(b, a + Vector3.BACK * 5, 0.21)
-		for i in 16:
-			var z := -112.5 + i * 15
-			if absf(z - 5) < 13:
-				continue
-			var base := Vector3(side * 15.6, 0, z)
-			_box(base + Vector3.UP * 11, Vector3(0.8, 22, 0.8), STEEL)
-			for direction in [-1, 1]:
-				_beam(base + Vector3.UP * 14, base + Vector3(0, 21.8, direction * 5), 0.42)
-	for i in 46:
-		_box(Vector3(0, 23.2, -112.5 + i * 5), Vector3(40, 0.46, 0.4), STEEL)
+	var gallery := GALLERY.instantiate() as Node3D
+	gallery.name = "InternationalPavilion"
+	add_child(gallery)
+	var paving := gallery.get_node("PlazaPaving") as MeshInstance3D
+	var floor_material := ShaderMaterial.new()
+	floor_material.shader = preload("res://presentation/yeosu_plaza.gdshader")
+	paving.material_override = floor_material
+	var screen := gallery.get_node("DigitalGallery") as MeshInstance3D
+	var display := ShaderMaterial.new()
+	display.shader = preload("res://presentation/yeosu_display.gdshader")
+	screen.material_override = display
+	_sign("국제관", Vector3(31, 12, 132.2), 0, 0.041)
+	_sign("International Pavilion", Vector3(41.7, 12, 132.2), 0, 0.018)
 
 ## 두 점 사이에 기울어진 사각 부재를 배치한다.
 func _beam(a: Vector3, b: Vector3, width: float) -> void:

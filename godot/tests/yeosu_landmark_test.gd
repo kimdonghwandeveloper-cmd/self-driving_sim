@@ -1,5 +1,9 @@
 extends SceneTree
 const Drive = preload("res://presentation/drive_screen.gd")
+## 2012-05-03 거리뷰 좌표를 코스 원점에 투영한 뒤 국제관 로컬 좌표로 변환한 지점.
+const ENTRY := Vector3(3.425, 1.65, 133.374)
+const BRIDGE := Vector3(3.616, 1.65, 103.858)
+const INSIDE := Vector3(3.814, 1.65, 74.337)
 
 ## 정합된 여수 배경을 주행 화면으로 연다.
 func _initialize() -> void:
@@ -12,17 +16,29 @@ func _run() -> void:
 	drive.start(Drive.CONVENTION_PREFIX + "central-gallery.toml")
 	var bg := drive.scene_content.get_node("YeosuBackground")
 	var model := bg.get_node_or_null("YeosuConvention") as Node3D
-	if not model or not model.has_node("DigitalGallery"):
+	if not model or not model.has_node("InternationalPavilion/DigitalGallery"):
 		printerr("랜드마크가 생성되지 않음")
 		quit(1)
 		return
-	var screen := model.get_node("DigitalGallery") as MeshInstance3D
+	var pavilion := model.get_node("InternationalPavilion") as Node3D
+	var screen := pavilion.get_node("DigitalGallery") as MeshInstance3D
+	var canopy := pavilion.get_node("ArchedCanopy") as MeshInstance3D
+	var bridge := pavilion.get_node("SouthBridge") as MeshInstance3D
 	var ok: bool = not bg.get_node("Convention_Gallery_Canopy").visible
-	ok = ok and screen.get_aabb().size.is_equal_approx(Vector3(30.7, 0.45, 218))
-	ok = ok and screen.position.y + screen.get_aabb().position.y >= 22.0
+	var bounds := screen.transform * screen.get_aabb()
+	ok = ok and is_equal_approx(bounds.size.x, 30.7) and is_equal_approx(bounds.size.z, 218)
+	ok = ok and bounds.position.y >= 22.0 and bounds.size.y > 1.0
+	ok = ok and canopy.get_aabb().size.z == 225.0 and canopy.get_aabb().size.x == 40.0
+	ok = ok and ENTRY.z > bounds.end.z and INSIDE.z < bounds.end.z
+	ok = ok and absf((bridge.transform * bridge.get_aabb()).get_center().z - BRIDGE.z) < 0.1
+	ok = ok and pavilion.has_node("Escalators") and screen.material_override is ShaderMaterial
+	for letter in ["A", "B", "C", "D"]:
+		ok = ok and pavilion.has_node("International_" + letter)
 	var obstacles: Array[PackedVector2Array] = []
 	for node: MeshInstance3D in bg.find_children("*", "MeshInstance3D", true, false):
-		if node.get_parent() != model and node.name != "yeosu_osm_buildings":
+		if node.name == "PlazaPaving":
+			continue
+		if not model.is_ancestor_of(node) and node.name != "yeosu_osm_buildings":
 			continue
 		var vertices := node.mesh.get_faces()
 		for i in range(0, vertices.size(), 3):
@@ -33,7 +49,7 @@ func _run() -> void:
 				obstacles.append(PackedVector2Array([Vector2(a.x, a.z), Vector2(b.x, b.z), Vector2(c.x, c.z)]))
 	for key in Drive.CONVENTION_COURSES:
 		var data := SimCourse.build(Drive.CONVENTION_PREFIX + key + ".toml")
-		ok = ok and _clear(data, obstacles)
+		ok = data.get("ok", false) and not data.strips.is_empty() and _clear(data, obstacles) and ok
 	for arg in OS.get_cmdline_user_args():
 		if arg.begins_with("--capture="):
 			ok = await _capture(drive, model, arg.trim_prefix("--capture=")) and ok
@@ -67,7 +83,10 @@ func _capture(drive: Node, model: Node3D, dir: String) -> bool:
 	camera.current = true
 	camera.fov = 55
 	for view in [["overview", Vector3(182, 168, 255), Vector3(0, 0, 0)],
-			["gallery", Vector3(0, 1.65, 136), Vector3(0, 8, 65)],
+			["gallery", ENTRY, ENTRY + Vector3(0.01, 0.004, -1)],
+			["bridge", BRIDGE, BRIDGE + Vector3(0, 0.08, -1)],
+			["inside", INSIDE, INSIDE + Vector3(0, 0.15, 1)],
+			["pavilion", Vector3(23.43, 1.65, 146.98), Vector3(35, 9, 132)],
 			["hall", Vector3(112, 4, 170), Vector3(92, 8, 130)]]:
 		camera.position = view[1]
 		camera.look_at(model.to_global(view[2]))

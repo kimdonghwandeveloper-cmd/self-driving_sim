@@ -24,6 +24,20 @@
 - [여수광양항만공사 시설현황](https://www.ygpa.or.kr/hmpg/ygpa/port/expo/exde/contPageDetail.do?conts_no=7BFF5600438C474BA400D9B410155AF6): 컨벤션센터는 국제관 C동에 있다.
 - [엑스포관리 시설 안내](https://www.expo2012.kr/web/bbs/content.php?co_id=sub034_02): 디지털 갤러리 행사 구역 225 × 40 m, 높이 22~24.5 m. [준공 당시 보도](https://www.joongang.co.kr/article/7977313)의 화면 치수 218 × 30.7 m를 별도로 사용한다.
 - [전남영상위원회 국제관 외관 자료](https://jnfilm.or.kr/web_jnfilm/jn_ldbview.php?clmsuid=292)는 경사 녹화면·흰색 리브·보행교·기둥 형태의 참고용이다. 사진은 모델에 포함하지 않는다.
-- 각 동의 평면과 높이는 배경의 기존 OSM 메시와 항공 이미지에서 단순화한 값이다. 유리창·간판·기둥·차양의 세부 위치와 곡률은 추정이며 실측이나 실제 차량 진입 가능 여부를 보증하지 않는다. 화면은 꺼진 상태이고 내부·지하층은 구현하지 않았다.
+- 각 동의 평면과 높이는 배경의 기존 OSM 메시와 항공 이미지에서 단순화한 값이다. 유리창·간판·기둥·차양의 세부 위치와 곡률은 추정이며 실측이나 실제 차량 진입 가능 여부를 보증하지 않는다. 실내 회의장·지하층은 구현하지 않았다.
 
-`godot/tests/yeosu_landmark_test.gd`는 각 통로의 중심과 좌우 선을 가로막는 지상 구조물이 없는지 확인한다. 화면 실행 시 `-- --capture=<기존 폴더>`를 추가하면 `overview.png`, `gallery.png`, `hall.png`를 저장한다.
+### 2012년 거리뷰 기준 갤러리
+
+`godot/assets/maps/yeosu-expo/yeosu-gallery.glb`는 기존 지도 원본과 별도로 Blender 5.3.1에서 만든 편집본 `YeosuExpo.blend`의 내보내기 결과다. 미터 단위, glTF +Y Up으로 내보내며 모든 메시의 원점은 갤러리 로컬 원점이다. 각 메시의 변환을 적용한 상태를 유지한다. `yeosu_convention.gd`가 전체를 코스 원점 기준 `(-211.7, 0, 26.55)`에 Y축 `-0.604` rad로 배치한다. 기존 지도 GLB와 달리 `blender-map`을 다시 거치지 않는다.
+
+[네이버 거리뷰 공유 지점](https://naver.me/GXFjgfex)에서 2012-05-03에 촬영된 세 지점을 `world/map.rs`의 `project` 방식으로 투영했다. 아래 값은 촬영 위치이며 구조물의 실측 좌표가 아니다.
+
+| 시점 | 위도, 경도 | 갤러리 로컬 X, Z (m) |
+| --- | --- | --- |
+| 진입부 | 34.7497265, 127.7462421 | 3.425, 133.374 |
+| 보행교 하부 | 34.7499440, 127.7464273 | 3.616, 103.858 |
+| 안쪽 | 34.7501615, 127.7466126 | 3.814, 74.337 |
+
+보행교와 양쪽 에스컬레이터, 둥근 외벽·수평 띠창, 원기둥, 아치형 천장과 광장 포장을 근사했다. 에스컬레이터는 정적 모형이다. `DigitalGallery`와 `PlazaPaving`은 Godot에서 각각 절차적 물결과 포장 셰이더를 적용한다. 거리뷰 이미지나 LED 원본 영상은 포함하지 않는다. 기존 연석과 물리 경계는 교육용 경로 그대로다.
+
+`godot/tests/yeosu_landmark_test.gd`는 각 통로의 중심과 좌우 선을 가로막는 지상 구조물이 없는지 확인한다. 화면 실행 시 `-- --capture=<기존 폴더>`를 추가하면 `overview.png`, `gallery.png`, `bridge.png`, `inside.png`, `pavilion.png`, `hall.png`를 저장한다.
