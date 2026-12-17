@@ -13,6 +13,11 @@ const YEOSU_COURSE := "map:testdata/yeosu-expo/course.toml"
 const YEOSU_ELEVATION_COURSE := "map:testdata/yeosu-expo/elevation-course.toml"
 ## 사용자 제작 맵의 도로 면을 그대로 노면·연석으로 쓰는 여수 코스. 배경 GLB와 같은 원점을 쓴다.
 const YEOSU_CUSTOM_ROADS_COURSE := "map:testdata/yeosu-expo/custom-roads.toml"
+const YEOSU_PARK_COURSE := "map:assets/maps/yeosu/park.toml"
+const YEOSU_SHUTTLE_COURSE := "map:assets/maps/yeosu/shuttle.toml"
+const YeosuStops = preload("res://presentation/yeosu_stops.gd")
+const YeosuLanes = preload("res://presentation/yeosu_lanes.gd")
+const WALK_NOTICE := "보행 전용 구역 진입 · 즉시 정차하세요"
 ## 내 맵 도로 코스에서 차가 도로 면 밖(열린 막다른 끝 너머)에 있을 때 HUD에 보일 안내와 도로 면 격자 칸 크기(m).
 const OFF_ROAD_NOTICE := "도로 이탈 · 맵 도로 밖입니다"
 const ROAD_CELL_M := 20.0
@@ -93,6 +98,8 @@ var scenario_message := Label.new()
 var scenario_buttons := {}
 ## 보행자 대체 객체 표시 노드(이름 → 노드). 처음 보일 때 만들고, 사라지면 숨긴다.
 var hazard_nodes := {}
+var _pedestrian_styles := {}
+var pedestrian_alert := ""
 var is_preview := false
 var failure := ""
 ## 지도 코스 대신 개발 코스를 열었을 때의 안내. 대체하지 않았으면 빈 문자열.
@@ -105,6 +112,8 @@ var command_notice_until := 0
 var ground := MeshInstance3D.new()
 ## 도로 이탈 판정용 도로 면 격자(칸 → 그 칸에 걸친 면 다각형 목록). 내 맵 도로 코스에서만 채운다.
 var road_cells := {}
+var park_lanes: YeosuLanes
+var park_stops: YeosuStops
 ## 실제 상태를 표시하는 전용 계기판.
 var dashboard: Control
 var route_overlay: RouteOverlay
@@ -121,7 +130,7 @@ func start(course_name: String, force_preview: bool = false) -> void:
 		vehicle = _make_vehicle(FALLBACK_COURSE)
 	_ui()
 	if vehicle.has_signal("goal_reached"):
-		vehicle.connect("goal_reached", _on_goal_reached)
+		vehicle.connect("goal_reached", _on_goal_reached, CONNECT_DEFERRED)
 	if not bool(vehicle.call("is_ready")):
 		_fail(str(vehicle.call("last_error")))
 		return
@@ -134,7 +143,11 @@ func start(course_name: String, force_preview: bool = false) -> void:
 	var course_mesh := CourseMesh.new()
 	scene_content.add_child(course_mesh)
 	var height_at := Callable(vehicle, "road_height") if data.get("has_elevation", false) else Callable()
-	course_mesh.build(data, height_at)
+	var far_height := Callable(vehicle, "terrain_height") if data.get("has_far_terrain", false) else Callable()
+	course_mesh.build(data, height_at, far_height)
+	if not is_preview and course_name.begins_with("map:"):
+		for person: Dictionary in vehicle.call("scenario_hazards"):
+			_pedestrian_styles[person.id] = _pedestrian_style(person, data.get("buildings", []))
 	route_overlay = RouteOverlay.new()
 	scene_content.add_child(route_overlay)
 	route_overlay.configure(data, height_at)
@@ -145,10 +158,22 @@ func start(course_name: String, force_preview: bool = false) -> void:
 	if not is_preview and fallback_notice.is_empty():
 		if course_name in [YEOSU_COURSE, YEOSU_CUSTOM_ROADS_COURSE]:
 			bounds = _add_yeosu_background(bounds)
+		elif course_name in [YEOSU_PARK_COURSE, YEOSU_SHUTTLE_COURSE]:
+			var park := load("res://assets/maps/yeosu-expo/park.glb") as PackedScene
+			bounds = _add_yeosu_background(bounds, park)
+			_finish_park(scene_content.get_node("YeosuBackground"), course_mesh)
+			park_stops = YeosuStops.new()
+			scene_content.add_child(park_stops)
+			park_stops.build()
+			vehicle.connect("course_reset", park_stops.reset)
+			ground.material_override = CourseMesh.material(Color("619eb6"))
+			ground.position.y = -0.6
+			# 항만 수면이 주행 카메라의 원거리 절단면 안에서 끊기지 않게 한다.
+			bounds = bounds.grow(3500.0)
 		elif course_name.begins_with(CONVENTION_PREFIX):
 			var convention_background := load(CONVENTION_BACKGROUND_PATH) as PackedScene
 			bounds = _add_yeosu_background(bounds, convention_background)
-	if course_name == YEOSU_CUSTOM_ROADS_COURSE and fallback_notice.is_empty():
+	if (course_name == YEOSU_CUSTOM_ROADS_COURSE or park_lanes != null) and fallback_notice.is_empty():
 		_index_road_areas(data)
 	_fit_ground(bounds)
 	visual = Visual.new()
@@ -160,6 +185,9 @@ func start(course_name: String, force_preview: bool = false) -> void:
 	var view_settings: Dictionary = vehicle.call("operator_view")
 	body_follow = clampf(float(view_settings.get("body_follow", 0.0)), 0.0, 1.0)
 	rig.configure(view_settings)
+	if far_height.is_valid():
+		rig.camera.far = 5000.0
+		get_world_3d().environment.fog_density = 0.00035
 	if not is_preview:
 		vehicle.connect("view_changed", rig.apply_view)
 		vehicle.connect("debug_camera_toggled", rig.set_external)
@@ -226,11 +254,45 @@ func on_road(position_3d: Vector3) -> bool:
 			return true
 	return false
 
+## 항만·광장·교량의 포장과 시설명을 통합 맵에만 적용한다.
+func _finish_park(park: Node3D, course_mesh: Node3D) -> void:
+	park_lanes = YeosuLanes.new()
+	park.add_child(park_lanes)
+	park_lanes.build()
+	var plaza := CourseMesh.textured("pavers", Color("938e84"), Color("e4dfcf"), 9.0)
+	var apron := CourseMesh.textured("concrete", Color("8e9292"), Color("bfc3be"), 9.0)
+	for key in ["ExpoSquare", "AquaSquare", "HotelCourt", "PortApron"]:
+		var node := park.get_node(key) as MeshInstance3D
+		node.material_override = apron if key == "PortApron" else plaza
+	var paving := ShaderMaterial.new()
+	paving.shader = preload("res://presentation/yeosu_roads.gdshader")
+	for node in course_mesh.get_children():
+		if node.has_meta("road_surface"):
+			node.material_override = paving
+	for sign in [
+		["AQUA PLANET", Vector3(-43, 15, 507), 140.0, 0.035],
+		["여수세계박람회 기념관", Vector3(-222, 10, 264), 54.0, 0.023],
+		["SONO CALM", Vector3(480, 85, 918), -144.0, 0.048],
+		["VENEZIA", Vector3(212, 57, 606.5), -15.0, 0.045],
+		["UTOP MARINA", Vector3(123, 70, 725), 157.0, 0.028],
+	]:
+		var label := Label3D.new()
+		label.text = sign[0]
+		label.position = sign[1]
+		label.rotation_degrees.y = sign[2]
+		label.font_size = 64
+		label.pixel_size = sign[3]
+		label.outline_size = 5
+		park.add_child(label)
+
 ## 시각 배경을 원점에 배치하고, 바닥이 배경 도로를 덮지 않도록 높이와 범위를 맞춘다.
 func _add_yeosu_background(bounds: Rect2, background_scene: PackedScene = YEOSU_BACKGROUND) -> Rect2:
 	var background := background_scene.instantiate() as Node3D
 	background.name = "YeosuBackground"
 	scene_content.add_child(background)
+	# 사용자 제작 도로는 광장 안쪽의 보행로도 주행로로 쓰므로 전용 건물을 겹치지 않는다.
+	if current_course != YEOSU_CUSTOM_ROADS_COURSE:
+		preload("res://presentation/yeosu_convention.gd").new().install(background)
 	ground.position.y = -0.10
 	for mesh_node: MeshInstance3D in background.find_children("*", "MeshInstance3D", true, false):
 		var box: AABB = mesh_node.global_transform * mesh_node.get_aabb()
@@ -359,6 +421,11 @@ func _ui() -> void:
 	arrival_panel.map_requested.connect(map_requested.emit)
 	arrival_panel.menu_requested.connect(menu_requested.emit)
 
+## 셔틀 운행 코스에서만 완료된 물리 틱을 기준으로 승하차 정차를 센다.
+func _physics_process(_delta: float) -> void:
+	if park_stops != null and current_course == YEOSU_SHUTTLE_COURSE and failure.is_empty():
+		park_stops.advance(vehicle.position, vehicle.call("speed_mps"), vehicle.call("tick_count"))
+
 ## 읽기 함수만 호출해 주행 상태를 표시한다.
 func _process(_delta: float) -> void:
 	if not failure.is_empty() or not is_instance_valid(vehicle):
@@ -381,7 +448,14 @@ func _process(_delta: float) -> void:
 	elif rig.current_view != "front":
 		hud.text += "\n" + SIDE_VIEW_NOTICE
 
-	if not road_cells.is_empty() and not on_road(vehicle.position):
+	var lane := ""
+	if park_lanes != null:
+		lane = park_lanes.usage_at(vehicle.position, on_road(vehicle.position))
+	elif not road_cells.is_empty() and not on_road(vehicle.position):
+		lane = "outside"
+	if lane == "pedestrian":
+		hud.text += "\n" + WALK_NOTICE
+	elif lane == "outside":
 		hud.text += "\n" + OFF_ROAD_NOTICE
 	var impact_line := _impact_line(vehicle.call("last_impact"), int(vehicle.call("tick_count")))
 	if not impact_line.is_empty():
@@ -392,19 +466,24 @@ func _process(_delta: float) -> void:
 		calibration_label.text = CALIBRATION_TITLE + "\n" + "\n".join(vehicle.call("calibration_lines"))
 	if scenario_box.visible:
 		_update_scenario(vehicle.call("scenario_status"))
+	if not is_preview and (scenario_box.visible or current_course.begins_with("map:")):
 		_update_hazards(vehicle.call("scenario_hazards"))
 
-	_refresh_dashboard()
+	_refresh_dashboard(lane)
 
 ## Rust 상태만 읽어 계기판을 갱신하며 물리 상태는 변경하지 않는다.
-func _refresh_dashboard() -> void:
+func _refresh_dashboard(lane := "") -> void:
 	if not is_instance_valid(dashboard):
 		return
 	var metrics: Dictionary = vehicle.call("evaluation_metrics") if not is_preview else {"active": false}
 	var alerts := PackedStringArray()
+	if not pedestrian_alert.is_empty():
+		alerts.append(pedestrian_alert)
 	if bool(vehicle.call("emergency_active")):
 		alerts.append("비상 정지 작동 · Backspace로 해제")
-	if not road_cells.is_empty() and not on_road(vehicle.position):
+	if lane == "pedestrian":
+		alerts.append(WALK_NOTICE)
+	elif lane == "outside":
 		alerts.append(OFF_ROAD_NOTICE)
 	var impact := _impact_line(vehicle.call("last_impact"), int(vehicle.call("tick_count")))
 	if not impact.is_empty():
@@ -414,10 +493,13 @@ func _refresh_dashboard() -> void:
 	dashboard.update_state(float(vehicle.call("speed_kmh")), str(vehicle.call("gear")),
 		hud.text, metrics, float(vehicle.call("tick_count")) / 64.0, {
 			"engine_on": bool(vehicle.call("engine_on")),
-			"view": "탑다운" if rig.external else VIEW_NAMES.get(rig.current_view, "전방"),
+			"view": ("탑다운" if rig.external else VIEW_NAMES.get(rig.current_view, "전방")) + (" · 셔틀차로" if lane == "shuttle" else ""),
 			"alert": "\n".join(alerts),
 		})
 	dashboard.update_vehicle(vehicle.position, vehicle.rotation.y)
+	if park_stops != null and current_course == YEOSU_SHUTTLE_COURSE:
+		dashboard.route_hint.text = park_stops.hint(vehicle.position, dashboard.minimap.cross_track_m)
+		dashboard.route_hint.visible = true
 	if is_instance_valid(route_overlay):
 		route_overlay.update_progress(dashboard.minimap.progress_m)
 
@@ -465,46 +547,145 @@ func _update_scenario(status: Dictionary) -> void:
 	scenario_buttons["pause"].disabled = phase != "running"
 	scenario_buttons["end"].disabled = phase == "finished"
 
-## 보행자 대체 객체 목록(`SimVehicle.scenario_hazards`)대로 주황 기둥(몸)과 공(머리)을 놓고, 목록에 없는 것은 숨긴다.
+## 보행자가 실제로 걸은 거리로 팔다리를 움직인다. 일시정지 중에는 자세도 그대로다.
 func _update_hazards(hazards: Array) -> void:
 	var seen := {}
+	pedestrian_alert = ""
 	for hazard: Dictionary in hazards:
 		var id := str(hazard.get("id", ""))
 		seen[id] = true
 		if not hazard_nodes.has(id):
-			hazard_nodes[id] = _make_hazard(hazard.get("size", Vector3(0.6, 1.7, 0.6)))
+			hazard_nodes[id] = _make_hazard(hazard.get("size", Vector3(0.6, 1.7, 0.6)), _pedestrian_styles.get(id, "training"))
 			scene_content.add_child(hazard_nodes[id])
 		var node: Node3D = hazard_nodes[id]
 		node.position = hazard.get("position", Vector3.ZERO)
 		node.rotation = Vector3(0.0, float(hazard.get("heading_rad", 0.0)), 0.0)
+		var reaction := str(hazard.get("reaction", ""))
+		if reaction == "hit":
+			pedestrian_alert = "보행자 충돌 · 즉시 정차하세요"
+		elif reaction == "near" and pedestrian_alert.is_empty():
+			pedestrian_alert = "보행자 근접 · 감속하고 거리를 확보하세요"
+		_pose_pedestrian(node, hazard, reaction)
 		node.visible = true
 	for id in hazard_nodes:
 		if not seen.has(id):
 			hazard_nodes[id].visible = false
 
-## 바닥 크기(x, z)와 높이(y)가 `size`인 사람 모양 대체 객체(몸 상자 + 머리 공)를 만든다. 원점은 바닥 가운데다.
-static func _make_hazard(size: Vector3) -> Node3D:
+## 접근하면 차량 쪽을 보며 두 팔을 들고, 충돌하면 몸을 낮춰 웅크린다.
+func _pose_pedestrian(node: Node3D, hazard: Dictionary, reaction: String) -> void:
+	var weight := float(hazard.get("reaction_weight", 0.0))
+	var hit := weight if reaction == "hit" else 0.0
+	var near := weight if reaction == "near" else 0.0
+	var size: Vector3 = hazard.get("size", Vector3(0.6, 1.7, 0.6))
+	if near > 0.0:
+		var toward := vehicle.position - node.position
+		node.rotation.y = lerp_angle(node.rotation.y, atan2(-toward.x, -toward.z), near)
+	var swing := 0.52 * sin(float(hazard.stride_m) * TAU / 1.35) * (1.0 - hit)
+	var fold := hit * 1.12
+	node.position.y -= size.y * 0.45 * (1.0 - cos(fold))
+	node.get_node("LeftLeg").rotation.x = fold + swing
+	node.get_node("RightLeg").rotation.x = fold - swing
+	var lean := 0.19 * near - 0.72 * hit
+	var hip := Vector3.UP * size.y * 0.45
+	for part in ["Torso", "Head", "LeftArm", "RightArm"]:
+		var joint := node.get_node(part) as Node3D
+		var rest: Vector3 = joint.get_meta("rest")
+		joint.position = hip + (rest - hip).rotated(Vector3.RIGHT, lean)
+		joint.rotation.x = lean
+	var raise := 2.1 * near + 0.75 * hit
+	node.get_node("LeftArm").rotation.x = raise - swing * (1.0 - near)
+	node.get_node("RightArm").rotation.x = raise + swing * (1.0 - near)
+
+## 시작 위치 주변 건물의 용도와 고정 식별자로 복장을 고른다. 걷는 중에는 교체하지 않는다.
+static func _pedestrian_style(person: Dictionary, buildings: Array) -> String:
+	var position: Vector3 = person.position
+	var choice := str(person.id).hash() % 4
+	var fallback: String = ["casual", "cap", "backpack", "coat"][choice]
+	var style := fallback
+	var nearest := 40.0 * 40.0
+	for building: Dictionary in buildings:
+		for point: Vector3 in building.footprint:
+			var distance := Vector2(point.x - position.x, point.z - position.z).length_squared()
+			if distance < nearest:
+				nearest = distance
+				match building.get("facade", ""):
+					"school": style = "backpack" if choice != 0 else "casual"
+					"industrial": style = "work" if choice != 0 else "cap"
+					"commercial": style = "coat" if choice < 2 else "casual"
+					_: style = fallback
+	return style
+
+## 보행자 충돌 범위 안에 머리·상의와 어깨·골반에서 회전하는 팔다리를 배치한다.
+static func _make_hazard(size: Vector3, style := "training") -> Node3D:
 	var root := Node3D.new()
 	root.name = "Hazard"
 	var material := StandardMaterial3D.new()
-	material.albedo_color = HAZARD_COLOR
-	var head_d := minf(size.x, size.z) * 0.8
+	material.albedo_color = {
+		"casual": Color("528278"), "cap": Color("a54b42"), "backpack": Color("416497"),
+		"coat": Color("947453"), "work": Color("ebbe38")
+	}.get(style, HAZARD_COLOR)
+	var head_d := size.y * 0.17
 	var body := MeshInstance3D.new()
+	body.name = "Torso"
 	var box := BoxMesh.new()
-	box.size = Vector3(size.x, size.y - head_d, size.z)
+	box.size = Vector3(size.x * 0.65, size.y * 0.39, size.z * 0.48)
 	body.mesh = box
 	body.material_override = material
-	body.position.y = (size.y - head_d) / 2.0
+	body.position.y = size.y * 0.64
 	root.add_child(body)
 	var head := MeshInstance3D.new()
+	head.name = "Head"
 	var sphere := SphereMesh.new()
 	sphere.radius = head_d / 2.0
 	sphere.height = head_d
 	head.mesh = sphere
-	head.material_override = material
+	head.material_override = CourseMesh.material(Color("c98e69"))
 	head.position.y = size.y - head_d / 2.0
 	root.add_child(head)
+	if style == "backpack":
+		_accessory(body, "Backpack", size * Vector3(0.5, 0.27, 0.2), Vector3(0, 0, size.z * 0.32), Color("a96639"))
+	elif style == "coat":
+		_accessory(body, "Coat", size * Vector3(0.72, 0.17, 0.53), Vector3(0, -size.y * 0.18, 0), material.albedo_color)
+	elif style == "cap" or style == "work":
+		var color := Color("e9ae26") if style == "work" else Color("293958")
+		_accessory(head, "Brim", Vector3(1.1, 0.09, 1.12) * head_d, Vector3(0, 0.16, -0.12) * head_d, color)
+		_accessory(head, "Crown", Vector3(0.91, 0.3, 0.9) * head_d, Vector3.UP * head_d * 0.35, color)
+		if style == "work":
+			_accessory(body, "Vest", size * Vector3(0.66, 0.05, 0.5), Vector3.ZERO, Color("e1e4d5"))
+	var trousers := CourseMesh.material(Color("394a65"))
+	for side in [-1, 1]:
+		var prefix := "Left" if side < 0 else "Right"
+		_add_limb(root, prefix + "Leg", Vector3(side * size.x * 0.18, size.y * 0.45, 0), Vector3(size.x * 0.27, size.y * 0.45, size.z * 0.35), trousers)
+		_add_limb(root, prefix + "Arm", Vector3(side * size.x * 0.42, size.y * 0.8, 0), Vector3(size.x * 0.16, size.y * 0.34, size.z * 0.24), material)
+	for part in ["Torso", "Head", "LeftArm", "RightArm"]:
+		var joint := root.get_node(part) as Node3D
+		joint.set_meta("rest", joint.position)
 	return root
+
+## 옷과 소품을 해당 관절에 붙여 근접·충돌 동작도 같은 자세로 따라가게 한다.
+static func _accessory(parent: Node3D, label: String, size: Vector3, offset: Vector3, color: Color) -> void:
+	var piece := MeshInstance3D.new()
+	var box := BoxMesh.new()
+	box.size = size
+	piece.name = label
+	piece.mesh = box
+	piece.position = offset
+	piece.material_override = CourseMesh.material(color)
+	parent.add_child(piece)
+
+## 관절을 기준으로 아래로 뻗은 팔 또는 다리를 하나 만든다.
+static func _add_limb(parent: Node3D, limb_name: String, joint: Vector3, dimensions: Vector3, paint: Material) -> void:
+	var pivot := Node3D.new()
+	pivot.name = limb_name
+	parent.add_child(pivot)
+	pivot.position = joint
+	var part := MeshInstance3D.new()
+	var shape := BoxMesh.new()
+	shape.size = dimensions
+	part.mesh = shape
+	part.material_override = paint
+	part.position.y = -dimensions.y * 0.5
+	pivot.add_child(part)
 
 ## 시나리오 차량이 준비됐는지 반환한다.
 func _has_scenario() -> bool:
@@ -543,6 +724,8 @@ func _on_goal_reached(elapsed_s: float, avg_cte_m: float, max_cte_m: float, impa
 		"max_cte_m": max_cte_m,
 		"impacts": impacts,
 	})
+	if park_stops != null and current_course == YEOSU_SHUTTLE_COURSE:
+		arrival_panel.lines.text += "\n중간 정류장 정차 %d / 2" % park_stops.served
 
 ## 시나리오·노면 안내 전환과 미리보기 키를 처리한다. 주행 입력은 만들지 않는다.
 func _unhandled_key_input(event: InputEvent) -> void:

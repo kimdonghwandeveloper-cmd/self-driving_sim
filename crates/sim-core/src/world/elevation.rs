@@ -19,6 +19,7 @@ pub(crate) struct ElevationFile {
 /// 경로 코스는 [`RoadElevation::with_grade_cap`]으로 경로를 따라 경사 상한을 지키는 높이 보정을 더할 수 있다.
 #[derive(Debug, Clone)]
 pub struct RoadElevation {
+    origin: LatLon,
     north_west: Vec2,
     spacing: Vec2,
     samples: Vec<Vec<f32>>,
@@ -223,6 +224,7 @@ impl RoadElevation {
             .copied()
             .fold(f32::INFINITY, f32::min);
         Ok(Self {
+            origin,
             north_west,
             spacing,
             samples,
@@ -332,8 +334,24 @@ impl RoadElevation {
                 .map_or(0.0, |profile| profile.correction(point))
     }
 
+    /// 주행 격자를 바꾸지 않고 동일한 원점·기준면으로 표시 전용 원경을 불러온다.
+    pub fn far_terrain(&self, cache: &Path) -> Result<Self, String> {
+        let last = Vec2::new(
+            (self.samples[0].len() - 1) as f32,
+            (self.samples.len() - 1) as f32,
+        );
+        let margin = Vec2::splat(3100.0);
+        let bounds = [
+            self.north_west - margin,
+            self.north_west + last * self.spacing + margin,
+        ];
+        let mut far = super::elevation_tiles::load_profile(cache, self.origin, &bounds)?;
+        far.datum = self.datum;
+        Ok(far)
+    }
+
     /// 지역 좌표의 지형 높이를 쌍선형으로 보간한다. 격자 밖에서는 가장 가까운 가장자리를 쓴다.
-    fn terrain_height(&self, point: Vec2) -> f32 {
+    pub fn terrain_height(&self, point: Vec2) -> f32 {
         let cell = (point - self.north_west) / self.spacing;
         let row = cell.y.clamp(0.0, (self.samples.len() - 1) as f32);
         let col = cell.x.clamp(0.0, (self.samples[0].len() - 1) as f32);
@@ -392,6 +410,17 @@ mod tests {
         assert!((capped.max_route_grade(&route) - report.max_grade_after).abs() < 1e-6);
         let far = Vec2::new(10.0, 20.0 + PROFILE_FADE_M + 5.0);
         assert!((capped.height(far) - terrain.height(far)).abs() < 1e-6);
+    }
+
+    /// 원경 표본에는 도로 경사 보정이 섞이지 않는다.
+    #[test]
+    fn terrain_samples_ignore_grade_cap() {
+        let terrain = grid(|col| if col < 6 { 100.0 } else { 112.0 });
+        let route = east_route();
+        let (road, _) = terrain.clone().with_grade_cap(&route);
+        for p in route {
+            assert_eq!(road.terrain_height(p), terrain.height(p));
+        }
     }
 
     /// 평지와 완만한 경사 경로는 높이가 바뀌지 않는다.

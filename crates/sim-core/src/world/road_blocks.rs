@@ -281,6 +281,7 @@ fn attributes(way: &OsmGraphWay, config: &RoadGraphConfig) -> Result<BlockAttrib
         "junction",
         "incline",
         "surface",
+        "kerb",
     ];
     let mut tags: BTreeMap<_, _> = keys
         .into_iter()

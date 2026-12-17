@@ -74,6 +74,9 @@ pub struct RoadLinesCourseFile {
     pub name: String,
     /// 중심선 자료 JSON 경로. 이 TOML 파일 위치 기준 상대 경로다.
     pub lines: String,
+    /// 이미 배경에 그려진 시설물의 지상 경계 파일.
+    #[serde(default)]
+    pub walls: Option<String>,
     /// 맵 폭에 곱하는 배율(임시값).
     pub width_scale: f32,
     /// 넓힌 뒤의 최소 폭(m, 임시값).
@@ -84,6 +87,9 @@ pub struct RoadLinesCourseFile {
     pub start_heading_deg: f32,
     /// 주행 화면에 계속 표시할 안내.
     pub notices: Vec<String>,
+    /// 선택형 교육 경로. 비어 있으면 기존 자유 주행이다.
+    #[serde(default)]
+    pub guide: Vec<[f32; 2]>,
 }
 
 /// 중심선 자료(JSON).
@@ -102,10 +108,23 @@ struct RoadLinesData {
     lines: Vec<RoadLineData>,
 }
 
+/// 용도를 생략한 기존 지도는 모두 일반 도로로 취급한다.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum LineUse {
+    #[default]
+    Road,
+    Shuttle,
+    Pedestrian,
+}
+
 /// 중심선 자료의 도로 하나.
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct RoadLineData {
+    /// 보행 전용 선은 표시만 하고 차량 노면과 연석의 합집합에서는 제외한다.
+    #[serde(default)]
+    usage: LineUse,
     /// 중심선 [x, z] 점(진행 순서, 2개 이상).
     points: Vec<[f32; 2]>,
     /// 맵의 도로 폭(m).
@@ -153,7 +172,7 @@ pub fn load_road_lines_course(text: &str, base_dir: &Path) -> Result<CourseDef, 
     let path = base_dir.join(&file.lines);
     let json = std::fs::read_to_string(&path)
         .map_err(|error| format!("cannot read {}: {error}", path.display()))?;
-    let lines = parse_lines(&json, file.width_scale, file.min_width_m)?;
+    let lines = parse_lines(&json, file.width_scale, file.min_width_m, false)?;
     let [x, z] = file.start;
     let start = Motion {
         x_m: x,
@@ -185,11 +204,74 @@ pub fn load_road_lines_course(text: &str, base_dir: &Path) -> Result<CourseDef, 
             .push(super::building::ESTIMATED_HEIGHT_NOTICE.to_owned());
     }
     course.buildings = buildings;
+    if let Some(filename) = file.walls {
+        let bytes = std::fs::read(base_dir.join(filename)).map_err(|e| e.to_string())?;
+        let edges: Vec<[i32; 4]> = serde_json::from_slice(&bytes).map_err(|e| e.to_string())?;
+        if edges.len() > 100_000 {
+            return Err("too many wall segments".into());
+        }
+        for [x, z, u, v] in edges {
+            let a = Vec2::new(x as f32, z as f32) * 0.01;
+            let b = Vec2::new(u as f32, v as f32) * 0.01;
+            if a == b || a.length().max(b.length()) > MAX_DISTANCE_M {
+                return Err("invalid wall segment".into());
+            }
+            course.colliders.push(Collider {
+                rect: GroundRect {
+                    center: (a + b) * 0.5,
+                    half_size: Vec2::new(0.05, a.distance(b) * 0.5 + 0.02),
+                    heading_rad: heading_of((b - a).normalize()),
+                },
+                kind: ColliderKind::Wall,
+                // 화면에는 이미 같은 벽이 있으므로 물리에만 남긴다.
+                height_m: 0.0,
+            });
+        }
+        if crate::vehicle::collision::in_contact(
+            &VEHICLE_FOOTPRINT,
+            &start,
+            &course.collision_rects(),
+        ) {
+            return Err("start pose touches scenery".into());
+        }
+    }
+    if !file.guide.is_empty() {
+        let points: Vec<Vec2> = file.guide.into_iter().map(Vec2::from).collect();
+        if points.len() < 2
+            || points.len() > MAX_LINES
+            || points
+                .iter()
+                .any(|p| !p.is_finite() || p.length() > MAX_DISTANCE_M)
+            || points[0].distance(Vec2::new(x, z)) > 1.0
+            || points
+                .windows(2)
+                .any(|p| p[0].distance(p[1]) < MIN_POINT_SPACING_M)
+        {
+            return Err("invalid road-lines guide".into());
+        }
+        let guide = thin_line(&smooth_line(&points, false), false);
+        if guide.len() < 2 {
+            return Err("road-lines guide is too short".into());
+        }
+        let end = *guide.last().ok_or("empty guide")?;
+        course.goal = Some(Motion {
+            x_m: end.x,
+            z_m: end.y,
+            heading_rad: heading_of((end - guide[guide.len() - 2]).normalize()),
+            ..Motion::default()
+        });
+        course.route_guidance = super::route_guidance::RouteGuidance::new(&guide, &[]);
+    }
     Ok(course)
 }
 
 /// 중심선 자료 JSON을 읽어 검사하고(형식, 점 개수, 유한·거리 범위) 폭을 `scale`배, 최소 `min_width_m`로 넓힌다.
-fn parse_lines(json: &str, scale: f32, min_width_m: f32) -> Result<Vec<RoadLine>, String> {
+fn parse_lines(
+    json: &str,
+    scale: f32,
+    min_width_m: f32,
+    walking: bool,
+) -> Result<Vec<RoadLine>, String> {
     let data: RoadLinesData =
         serde_json::from_str(json).map_err(|error| format!("invalid road lines: {error}"))?;
     if data.format != ROAD_LINES_FORMAT {
@@ -215,6 +297,10 @@ fn parse_lines(json: &str, scale: f32, min_width_m: f32) -> Result<Vec<RoadLine>
         if !(raw.width_m.is_finite() && raw.width_m > 0.0) {
             return Err(format!("line {index} has an invalid width {}", raw.width_m));
         }
+        // 연결 판정 전에 제외해야 보행로가 차도 연석에 진입구를 만들지 않는다.
+        if (raw.usage == LineUse::Pedestrian) != walking {
+            continue;
+        }
         let width_m = (raw.width_m * scale).max(min_width_m);
         if !WIDTH_LIMIT_M.contains(&width_m) {
             return Err(format!(
@@ -233,7 +319,16 @@ fn parse_lines(json: &str, scale: f32, min_width_m: f32) -> Result<Vec<RoadLine>
             closed,
         });
     }
+    if !walking && lines.is_empty() {
+        return Err("road lines contain no drivable segments".to_owned());
+    }
     Ok(lines)
+}
+
+/// 차량 노면에서 제외한 보행 중심선만 같은 형식 검사로 불러온다.
+pub fn walking_lines(path: &Path) -> Result<Vec<RoadLine>, String> {
+    let json = std::fs::read_to_string(path).map_err(|e| e.to_string())?;
+    parse_lines(&json, 1.0, 1.0, true)
 }
 
 /// 연속 중복점(닫힌 고리는 끝과 처음 사이 포함)을 지운다.
@@ -341,8 +436,8 @@ fn build_course_from_polygons(
     })
 }
 
-/// 끝점끼리 [`JOIN_TOLERANCE_M`] 안에서 딱 둘만 만나는 도로들을 한 도로로 잇는다(방향을 맞춰 뒤집기도 한다).
-/// 이어진 끝이 처음으로 돌아오면 닫힌 고리가 된다. 폭은 이어진 도로 중 가장 넓은 값을 쓴다.
+/// 폭이 같고 끝점끼리 [`JOIN_TOLERANCE_M`] 안에서 딱 둘만 만나는 도로를 잇는다.
+/// 폭이 다르면 각각의 끝 반원을 겹쳐 좁은 도로 전체에 넓은 도로 폭이 전파되지 않게 한다.
 pub fn join_lines(lines: &[RoadLine]) -> Vec<RoadLine> {
     // 끝점 (도로 번호, 0 = 시작 / 1 = 끝).
     let end_point = |(line, end): (usize, usize)| {
@@ -380,7 +475,10 @@ pub fn join_lines(lines: &[RoadLine]) -> Vec<RoadLine> {
             for side in [1, 0] {
                 let mut end = (first, side);
                 while let Some((other, other_end)) = partner(end) {
-                    if used[other] || partner((other, other_end)) != Some(end) {
+                    if used[other]
+                        || partner((other, other_end)) != Some(end)
+                        || (line.width_m - lines[other].width_m).abs() > 0.01
+                    {
                         break;
                     }
                     used[other] = true;
@@ -396,7 +494,6 @@ pub fn join_lines(lines: &[RoadLine]) -> Vec<RoadLine> {
                         points.extend(line.points);
                         line.points = points;
                     }
-                    line.width_m = line.width_m.max(lines[other].width_m);
                     end = (other, 1 - other_end);
                 }
             }
@@ -725,6 +822,7 @@ fn areas_of(polygon: &[Vec2]) -> Vec<Area> {
     if convex {
         let center = points.iter().copied().sum::<Vec2>() / n as f32;
         return vec![Area {
+            surface: Default::default(),
             center,
             boundary: points,
         }];
@@ -732,6 +830,7 @@ fn areas_of(polygon: &[Vec2]) -> Vec<Area> {
     triangulate(&points)
         .into_iter()
         .map(|[a, b, c]| Area {
+            surface: Default::default(),
             center: (a + b + c) / 3.0,
             boundary: vec![a, b, c],
         })
@@ -1127,6 +1226,79 @@ mod tests {
         assert_eq!(merged.len(), 1, "{merged:?}");
         assert!((merged[0].a.distance(merged[0].b) - 10.0).abs() < 1e-4);
         assert!(merged[0].outward.distance(Vec2::new(1.0, 0.0)) < 1e-4);
+    }
+
+    /// 4차로에서 2차로가 이어질 때 접속부는 열리고 좁은 쪽 폭은 그대로 남는다.
+    #[test]
+    fn width_change_keeps_both_cross_sections() {
+        let lines = [(-30., 0., 12.), (0., 30., 6.)].map(|(a, b, width_m)| RoadLine {
+            points: vec![Vec2::Y * a, Vec2::Y * b],
+            width_m,
+            closed: false,
+        });
+        let course = build_road_lines_course("width", &lines, Motion::default(), vec![]).unwrap();
+        let polygons: Vec<_> = course.areas.iter().map(|a| a.boundary.clone()).collect();
+        let index = PolygonIndex::new(&polygons);
+        assert!(index.contains(Vec2::new(5., -20.)));
+        assert!(!index.contains(Vec2::new(5., 20.)));
+        assert!(index.contains(Vec2::new(2., 20.)));
+    }
+
+    /// 보행 전용 교차로를 추가해도 일반 도로·셔틀차로의 노면과 충돌 경계는 변하지 않는다.
+    #[test]
+    fn pedestrian_crossing_does_not_open_vehicle_curbs() {
+        let json = r#"{"format":"road-lines-v1","source":"test","origin":[0,0],"lines":[
+            {"points":[[0,0],[0,-20]],"width_m":6,"closed":false},
+            {"points":[[0,-20],[0,-40]],"width_m":6,"closed":false,"usage":"shuttle"},
+            {"points":[[-15,-10],[15,-10]],"width_m":5,"closed":false,"usage":"pedestrian"}
+        ]}"#;
+        let lines = parse_lines(json, 1.0, 5.0, false).unwrap();
+        assert_eq!(parse_lines(json, 1.0, 5.0, true).unwrap().len(), 1);
+        assert_eq!(lines.len(), 2);
+        let start = Motion {
+            z_m: -5.0,
+            ..Motion::default()
+        };
+        let course = build_road_lines_course("crossing", &lines, start, vec![]).unwrap();
+        let polygons: Vec<_> = course.areas.iter().map(|a| a.boundary.clone()).collect();
+        let index = PolygonIndex::new(&polygons);
+        assert!(index.contains(Vec2::new(0.1, -30.0)));
+        assert!(!index.contains(Vec2::new(8.0, -10.0)));
+        let probe = GroundRect::axis_aligned(Vec2::new(3.1, -10.0), Vec2::splat(0.5));
+        assert!(
+            course
+                .colliders
+                .iter()
+                .any(|c| c.rect.overlaps(&probe, 0.0))
+        );
+        assert!(parse_lines(&json.replace("pedestrian", "typo"), 1.0, 5.0, false).is_err());
+    }
+
+    /// 실제 차체·조향·고정 장애물을 적용한 추종기로 국제관에서 소노캄 회차장까지 달린다.
+    #[test]
+    fn yeosu_shuttle_drive() {
+        let path =
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets/maps/yeosu/shuttle.toml");
+        let course = super::super::map::load_map_course(&path).unwrap();
+        course.validate().unwrap();
+        let route = &course.route_guidance;
+        assert!(
+            course
+                .colliders
+                .iter()
+                .any(|c| c.kind == ColliderKind::Wall)
+        );
+        let walks = walking_lines(&path.with_file_name("roads.json")).unwrap();
+        let mut people = super::super::pedestrians::Pedestrians::on_walkways(&course, &walks);
+        let before = people.views();
+        assert!(!before.is_empty() && before.len() <= 32);
+        people.advance(&course.start, false);
+        assert_ne!(people.views()[0].center, before[0].center);
+        people.advance(&course.start, true);
+        assert_eq!(people.views()[0].center, before[0].center);
+        let result = super::super::test_drive::follow_path_to_goal(&course, &route.points, 3.0);
+        println!("{} m: {result:?}", route.distances_m.last().unwrap());
+        assert!(result.goal_reached && result.impacts == 0, "{result:?}");
     }
 
     /// 저장소의 여수 맵 도로 코스가 열리고 형상 검사를 통과하며, 폭이 넓어졌다.

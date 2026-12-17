@@ -94,6 +94,8 @@ pub enum Condition {
     SpeedAtLeast { kmh: f32 },
     /// 시나리오 시작 뒤 움직인 거리(전진·후진 모두, m)가 `distance_m` 이상.
     Travel { distance_m: f32 },
+    /// 직선 교육 코스(-Z 전진)에서 차량 앞끝이 횡단 위치에 도달할 예상 시간.
+    CrossingApproach { crossing_z_m: f32, lead_s: f32 },
     /// 시나리오 시작 뒤 후진한 거리(m)가 `distance_m` 이상.
     Reversed { distance_m: f32 },
     /// 차체 중심이 `position_m`에서 `radius_m` 안.
@@ -194,6 +196,8 @@ pub struct RecordDef {
     /// 급제동으로 볼 제동 입력(0..=1)과 그때의 최소 속도(km/h).
     pub harsh_brake: f32,
     pub harsh_brake_kmh: f32,
+    /// 위험 등장 직후 급제동을 감점하지 않는 시간. 0이면 기존 평가 규칙.
+    pub hazard_brake_grace_s: f32,
     /// 급조향으로 볼 조향 입력 크기(0..=1)와 그때의 최소 속도(km/h).
     pub harsh_steer: f32,
     pub harsh_steer_kmh: f32,
@@ -208,6 +212,7 @@ impl Default for RecordDef {
             speed_limit_kmh: 15.0,
             harsh_brake: 0.8,
             harsh_brake_kmh: 10.0,
+            hazard_brake_grace_s: 0.0,
             harsh_steer: 0.8,
             harsh_steer_kmh: 10.0,
             reaction_brake: 0.1,
@@ -371,6 +376,18 @@ impl Condition {
             Condition::Travel { distance_m } | Condition::Reversed { distance_m } => {
                 non_negative("distance_m", *distance_m)
             }
+            Condition::CrossingApproach {
+                crossing_z_m,
+                lead_s,
+            } => {
+                if crossing_z_m.is_finite() && lead_s.is_finite() && *lead_s > 0.0 {
+                    Ok(())
+                } else {
+                    Err(invalid(format!(
+                        "{place}: 횡단 위치와 접근 시간이 잘못되었습니다"
+                    )))
+                }
+            }
             Condition::Elapsed { s } => non_negative("s", *s),
             Condition::Reach {
                 position_m,
@@ -443,23 +460,27 @@ impl HazardDef {
     /// 등장 뒤 `walked_m`만큼 걸었을 때의 중심 (x, z)와 진행 방향(rad, [`crate::vehicle::Motion`] 규칙: 0이면 -Z).
     /// 끝점을 지났는데 `remain_at_end`가 아니면 `None`(사라짐).
     pub fn pose_at(&self, walked_m: f32) -> Option<(Vec2, f32)> {
-        let points: Vec<Vec2> = self.path_m.iter().map(|point| Vec2::from(*point)).collect();
         let mut left = walked_m.max(0.0);
         let mut heading = 0.0;
-        for pair in points.windows(2) {
-            let segment = pair[1] - pair[0];
+        for pair in self.path_m.windows(2) {
+            let start = Vec2::from(pair[0]);
+            let segment = Vec2::from(pair[1]) - start;
             let length = segment.length();
             if length > 0.0 {
                 heading = (-segment.x).atan2(-segment.y);
             }
             if left <= length {
                 let t = if length > 0.0 { left / length } else { 0.0 };
-                return Some((pair[0] + segment * t, heading));
+                return Some((start + segment * t, heading));
             }
             left -= length;
         }
-        self.remain_at_end
-            .then(|| (*points.last().expect("checked two points"), heading))
+        self.remain_at_end.then(|| {
+            (
+                Vec2::from(*self.path_m.last().expect("checked two points")),
+                heading,
+            )
+        })
     }
 
     /// 중심·방향에서 이 객체가 차지하는 지면 직사각형.
@@ -488,6 +509,7 @@ impl RecordDef {
         }
         for (name, value) in [
             ("speed_limit_kmh", self.speed_limit_kmh),
+            ("hazard_brake_grace_s", self.hazard_brake_grace_s),
             ("harsh_brake_kmh", self.harsh_brake_kmh),
             ("harsh_steer_kmh", self.harsh_steer_kmh),
         ] {

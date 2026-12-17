@@ -144,6 +144,35 @@ pub fn determine_building_height(tags: &BTreeMap<String, String>, kind: &str) ->
     (default_height_by_kind(kind, tags), true)
 }
 
+/// 용도 태그로 외벽을 분류하고 층수 누락 시에만 건물 높이에서 층수를 추정한다.
+fn facade(tags: &BTreeMap<String, String>, height: f32) -> (&'static str, u16) {
+    let building = tags.get("building").map(String::as_str).unwrap_or("");
+    let amenity = tags.get("amenity").map(String::as_str).unwrap_or("");
+    let style = match (building, amenity) {
+        ("school" | "university" | "college", _)
+        | (_, "school" | "university" | "college" | "kindergarten") => "school",
+        ("industrial" | "warehouse" | "factory" | "hangar" | "shed" | "garage", _) => "industrial",
+        ("commercial" | "retail" | "office" | "hotel" | "supermarket" | "kiosk", _)
+        | (_, "cafe" | "restaurant" | "bank" | "fast_food" | "pharmacy") => "commercial",
+        _ if tags.get("shop").is_some_and(|value| value != "no") => "commercial",
+        ("apartments" | "dormitory", _) => "apartments",
+        ("yes" | "residential", _) if height >= 18.0 => "apartments",
+        _ => "residential",
+    };
+    let floor_height = if style == "industrial" {
+        7.0
+    } else {
+        DEFAULT_LEVEL_HEIGHT_M
+    };
+    let levels = tags
+        .get("building:levels")
+        .and_then(|v| parse_levels_tag(v))
+        .unwrap_or(height / floor_height)
+        .round()
+        .clamp(1.0, 200.0);
+    (style, levels as u16)
+}
+
 /// 2D 다각형의 부호 있는 면적(Shoelace formula)을 계산한다.
 pub fn signed_polygon_area(vertices: &[Vec2]) -> f32 {
     let n = vertices.len();
@@ -565,7 +594,10 @@ pub fn build_course_buildings(
             has_estimated = true;
         }
 
+        let (facade, levels) = facade(&place.tags, height_m);
         buildings.push(BuildingDef {
+            facade,
+            levels,
             id: place.id.clone(),
             name: place.name.clone(),
             kind: place.kind.clone(),
@@ -630,6 +662,21 @@ pub fn load_buildings_file(
 mod tests {
     use super::super::course::StripKind;
     use super::*;
+
+    /// 일반 건물의 상가·학교 태그와 명시한 층수를 우선하고 공장 층고를 구분한다.
+    #[test]
+    fn facade_uses_osm_tags() {
+        let mut tags = BTreeMap::from([("building".into(), "yes".into())]);
+        assert_eq!(facade(&tags, 21.0), ("apartments", 7));
+        tags.insert("building".into(), "warehouse".into());
+        assert_eq!(facade(&tags, 8.0), ("industrial", 1));
+        tags.insert("building".into(), "yes".into());
+        tags.insert("shop".into(), "bakery".into());
+        tags.insert("building:levels".into(), "2".into());
+        assert_eq!(facade(&tags, 12.0), ("commercial", 2));
+        tags.insert("amenity".into(), "school".into());
+        assert_eq!(facade(&tags, 12.0), ("school", 2));
+    }
 
     #[test]
     fn parse_height_tag_variations() {
@@ -770,6 +817,7 @@ mod tests {
     fn building_inside_strip_and_area_excluded() {
         // 1. 차로 띠 (Strip) 안에 있는 건물
         let strip = Strip {
+            surface: Default::default(),
             kind: StripKind::Road,
             left: vec![Vec2::new(-3.0, 0.0), Vec2::new(-3.0, 50.0)],
             right: vec![Vec2::new(3.0, 0.0), Vec2::new(3.0, 50.0)],
@@ -784,6 +832,7 @@ mod tests {
 
         // 2. 교차로 다각형 (Area) 안에 있는 건물
         let area = Area {
+            surface: Default::default(),
             center: Vec2::ZERO,
             boundary: vec![
                 Vec2::new(-10.0, -10.0),

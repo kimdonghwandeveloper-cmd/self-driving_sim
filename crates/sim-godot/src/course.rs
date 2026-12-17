@@ -88,6 +88,7 @@ pub fn course_dict(course: &CourseDef) -> VarDictionary {
         .map(|strip| {
             vdict! {
                 "kind" => strip_kind(strip.kind),
+                "surface" => strip.surface.name(),
                 "left" => &ground_points(&strip.left),
                 "right" => &ground_points(&strip.right),
             }
@@ -100,6 +101,7 @@ pub fn course_dict(course: &CourseDef) -> VarDictionary {
         .map(|area| {
             vdict! {
                 "center" => ground(area.center),
+                "surface" => area.surface.name(),
                 "boundary" => &ground_points(&area.boundary),
             }
             .to_variant()
@@ -119,6 +121,7 @@ pub fn course_dict(course: &CourseDef) -> VarDictionary {
     let colliders: VarArray = course
         .colliders
         .iter()
+        .filter(|collider| collider.height_m > 0.0)
         .map(|collider| {
             vdict! {
                 "kind" => collider_kind(collider.kind),
@@ -137,6 +140,8 @@ pub fn course_dict(course: &CourseDef) -> VarDictionary {
                 "id" => building.id.as_str(),
                 "name" => building.name.as_str(),
                 "kind" => building.kind.as_str(),
+                "facade" => building.facade,
+                "levels" => i64::from(building.levels),
                 "height_m" => building.height_m,
                 "is_estimated" => building.is_estimated,
                 "footprint" => &footprint,

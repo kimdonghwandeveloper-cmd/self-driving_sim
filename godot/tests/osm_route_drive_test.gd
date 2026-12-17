@@ -19,7 +19,9 @@ func _run() -> void:
 	root.size = Vector2i(1280, 720)
 	for frame in 4:
 		await process_frame
-	await _click(main.screen.map_button.get_global_rect().get_center())
+	# 공개 메뉴에서는 숨겼지만 기존 지도 생성 흐름은 계속 검증한다.
+	main._show_map()
+	await process_frame
 	_check(main.screen.has_method("_set_pin"), "기본 지도는 출발·도착 핀 UI여야 함")
 	_show_legacy_map()
 	var map: Node2D = main.screen

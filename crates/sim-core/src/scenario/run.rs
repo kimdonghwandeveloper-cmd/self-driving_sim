@@ -115,6 +115,57 @@ pub enum ScenarioUpdate {
     Finished(Outcome),
 }
 
+/// 보행자별 반응을 물리 틱으로 유지한다. 접촉은 새로 겹치는 틱에만 기록한다.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct PedestrianReaction {
+    previous_body: Option<GroundRect>,
+    pub touching: bool,
+    near_ticks: u16,
+    hit_ticks: u16,
+}
+
+impl PedestrianReaction {
+    /// 차체가 보행자 쪽으로 가까워진 경우만 근접으로 보고 실제 접촉을 우선한다.
+    pub fn update(&mut self, body: GroundRect, person: GroundRect) -> bool {
+        let previous = self.previous_body.replace(body);
+        let depth = body.penetration(&person);
+        let started = depth > 0.0 && !self.touching;
+        self.touching = depth > 0.0;
+        self.near_ticks = self.near_ticks.saturating_sub(1);
+        self.hit_ticks = self.hit_ticks.saturating_sub(1);
+        if self.touching {
+            self.hit_ticks = 128;
+            self.near_ticks = 0;
+        } else if self.hit_ticks == 0
+            && depth > -0.9
+            && previous.is_some_and(|prev| depth - prev.penetration(&person) > 0.3 * DT)
+        {
+            self.near_ticks = 64;
+        }
+        started
+    }
+
+    /// 접촉 중과 접촉이 끝난 뒤 2초 동안 충돌 반응을 유지한다.
+    pub fn hit(&self) -> bool {
+        self.hit_ticks > 0
+    }
+
+    /// 표시용 경고 종류와 마지막 0.25초의 자세 복귀 비율을 반환한다.
+    pub fn pose(&self) -> (&'static str, f32) {
+        let kind = if self.hit() {
+            "hit"
+        } else if self.near_ticks > 0 {
+            "near"
+        } else {
+            ""
+        };
+        (
+            kind,
+            (f32::from(self.hit_ticks.max(self.near_ticks)) / 16.0).min(1.0),
+        )
+    }
+}
+
 /// 등장한 보행자 대체 객체 하나의 상태.
 #[derive(Debug, Clone, Copy, PartialEq)]
 struct ActiveHazard {
@@ -122,8 +173,7 @@ struct ActiveHazard {
     def: usize,
     /// 등장한 틱.
     spawn_tick: u64,
-    /// 직전 틱에 차체와 겹쳐 있었는지(겹치기 시작한 틱에만 충돌로 센다).
-    touching: bool,
+    reaction: PedestrianReaction,
     /// 제동 시작을 이미 기록했는지.
     reacted: bool,
 }
@@ -132,6 +182,9 @@ struct ActiveHazard {
 #[derive(Debug, Clone, PartialEq)]
 pub struct HazardView {
     pub id: String,
+    pub reaction: (&'static str, f32),
+    /// 보행 애니메이션용 이동 거리. 끝점에서 정지하면 0.
+    pub stride_m: f32,
     /// 중심 (x, z) m.
     pub center: Vec2,
     /// 진행 방향(rad, 0이면 -Z).
@@ -359,9 +412,16 @@ impl ScenarioRun {
             .iter()
             .filter_map(|active| {
                 let def = &self.def.hazards[active.def];
-                let (center, heading_rad) = def.pose_at(self.walked_m(active))?;
+                let walked = self.walked_m(active);
+                let (center, heading_rad) = def.pose_at(walked)?;
                 Some(HazardView {
                     id: def.id.clone(),
+                    reaction: active.reaction.pose(),
+                    stride_m: if center == Vec2::from(*def.path_m.last()?) {
+                        0.0
+                    } else {
+                        walked
+                    },
                     center,
                     heading_rad,
                     size_m: def.size_m,
@@ -546,6 +606,10 @@ impl ScenarioRun {
         if self.last_input.brake < limits.harsh_brake
             && input.brake >= limits.harsh_brake
             && speed_kmh >= limits.harsh_brake_kmh
+            && !self.hazards.iter().any(|h| {
+                limits.hazard_brake_grace_s > 0.0
+                    && (self.ticks - h.spawn_tick) as f32 * DT <= limits.hazard_brake_grace_s
+            })
         {
             self.record(RecordKind::HarshBrake {
                 value: input.brake,
@@ -600,7 +664,7 @@ impl ScenarioRun {
         self.hazards.push(ActiveHazard {
             def: index,
             spawn_tick: self.ticks,
-            touching: false,
+            reaction: PedestrianReaction::default(),
             reacted: false,
         });
         self.record(RecordKind::HazardAppeared {
@@ -623,10 +687,13 @@ impl ScenarioRun {
             let def = &self.def.hazards[active.def];
             let id = def.id.clone();
             let pose = def.pose_at(self.walked_m(&active));
-            let touching = pose
-                .is_some_and(|(center, heading)| body.overlaps(&def.rect_at(center, heading), 0.0));
+            let started = pose.is_some_and(|(center, heading)| {
+                self.hazards[index]
+                    .reaction
+                    .update(body, def.rect_at(center, heading))
+            });
             let distance_m = pose.map_or(-1.0, |(center, _)| body.center.distance(center));
-            if touching && !active.touching {
+            if started {
                 self.collisions += 1;
                 self.record(RecordKind::Collision {
                     speed_kmh,
@@ -635,7 +702,6 @@ impl ScenarioRun {
                     hazard: Some(id.clone()),
                 });
             }
-            self.hazards[index].touching = touching;
             if braking && !active.reacted {
                 self.hazards[index].reacted = true;
                 self.record(RecordKind::BrakeStart {
@@ -663,6 +729,16 @@ impl ScenarioRun {
             Condition::Stopped {} => state.is_stopped(),
             Condition::SpeedAtLeast { kmh } => state.speed_mps().abs() * 3.6 >= *kmh,
             Condition::Travel { distance_m } => self.travel_m >= *distance_m,
+            Condition::CrossingApproach {
+                crossing_z_m,
+                lead_s,
+            } => {
+                let facing = drive.motion().heading_rad.cos();
+                let approach_speed = state.speed_mps() * facing;
+                let front_z = center.y - facing * VEHICLE_FOOTPRINT.length_m * 0.5;
+                let remaining = front_z - crossing_z_m;
+                approach_speed > 0.0 && remaining >= 0.0 && remaining <= approach_speed * lead_s
+            }
             Condition::Reach {
                 position_m,
                 radius_m,

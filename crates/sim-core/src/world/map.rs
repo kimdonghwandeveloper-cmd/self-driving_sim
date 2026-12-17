@@ -29,10 +29,7 @@ pub const WIDTH_RANGE_M: std::ops::RangeInclusive<f32> = 2.5..=12.0;
 /// 연석 두께(m)와 표시 높이(m).
 pub const CURB_THICKNESS_M: f32 = 0.3;
 const CURB_HEIGHT_M: f32 = 0.25;
-/// 끝 벽 두께(m)와 표시 높이(m).
-const END_WALL_THICKNESS_M: f32 = 0.5;
-const END_WALL_HEIGHT_M: f32 = 1.2;
-/// 시작 자세에서 차체 뒤끝과 시작 쪽 끝 벽 사이 거리(m).
+/// 시작 자세에서 차체 뒤끝과 시작 쪽 도로 끝 사이 거리(m).
 const START_REAR_CLEARANCE_M: f32 = 5.0;
 /// 차로 가장자리 표시선 폭(m)과 연석 안쪽으로 들인 거리(m). 개발 코스와 같은 값.
 const EDGE_LINE_WIDTH_M: f32 = 0.12;
@@ -227,10 +224,10 @@ pub fn build_road_course(
     build_road_course_with(name, centerline, &spec, notices)
 }
 
-/// 중심선과 형상 조건으로 노면·표시선 띠, 연석, 끝 벽, 시작 자세를 만든다(Phase 4-1).
+/// 중심선과 형상 조건으로 노면·표시선 띠, 연석, 시작 자세를 만든다(Phase 4-1).
 ///
 /// 꺾이는 점마다 필렛을 넣고([`road_geom::build_geometry`]), 연석 바깥선 다각형이 단순 다각형인지 검사한다.
-/// 시작 자세는 중심선을 따라 시작 쪽 끝 벽에서 차체 뒤끝까지 [`START_REAR_CLEARANCE_M`]인 곳에 두고,
+/// 시작 자세는 중심선을 따라 시작 쪽 도로 끝에서 차체 뒤끝까지 [`START_REAR_CLEARANCE_M`]인 곳에 두고,
 /// 방향은 그곳 중심선 방향이다. 실패하면 일부만 만든 코스 없이 오류만 반환한다.
 pub fn build_road_course_with(
     name: &str,
@@ -239,7 +236,7 @@ pub fn build_road_course_with(
     notices: Vec<String>,
 ) -> Result<CourseDef, String> {
     check_width(spec.width_m)?;
-    let piece = road_piece(centerline, spec, [true, true])?;
+    let piece = road_piece(centerline, spec)?;
     let start = start_pose(&piece.centerline)?;
     let mut course = finish_course(
         name,
@@ -274,16 +271,16 @@ pub struct RoadPiece {
     pub centerline: Vec<Vec2>,
     /// 노면 띠와 양쪽 가장자리 표시선 띠.
     pub strips: Vec<Strip>,
-    /// 양옆 연석과 요청한 끝 벽.
+    /// 양옆 연석.
     pub colliders: Vec<Collider>,
     /// 연석 바깥선으로 닫은 다각형(왼쪽 앞으로, 오른쪽 거꾸로). 조각끼리 겹침 검사에 쓴다.
     pub outline: Vec<Vec2>,
 }
 
-/// 중심선 점들로 도로 조각을 만든다. `walls`는 [시작 쪽, 끝 쪽]에 끝 벽을 세울지다.
+/// 중심선 점들로 양 끝이 열린 도로 조각을 만든다. 생성 범위의 끝은 장애물이 아니다.
 ///
 /// 중복점 정리, 필렛, 연석 바깥선 단순 다각형 검사를 거친다. 교차로에 붙는 쪽은 벽 없이 열어 둔다.
-pub fn road_piece(points: &[Vec2], spec: &RoadSpec, walls: [bool; 2]) -> Result<RoadPiece, String> {
+pub fn road_piece(points: &[Vec2], spec: &RoadSpec) -> Result<RoadPiece, String> {
     let points = clean_polyline(points)?;
     let geometry = road_geom::build_geometry(&points, spec)?;
     let center = geometry.centerline;
@@ -293,6 +290,7 @@ pub fn road_piece(points: &[Vec2], spec: &RoadSpec, walls: [bool; 2]) -> Result<
     let line_outer = half - EDGE_LINE_INSET_M;
     let line_inner = line_outer - EDGE_LINE_WIDTH_M;
     let strip = |kind, left: f32, right: f32| Strip {
+        surface: Default::default(),
         kind,
         left: road_geom::offset_line(&center, left),
         right: road_geom::offset_line(&center, right),
@@ -302,7 +300,7 @@ pub fn road_piece(points: &[Vec2], spec: &RoadSpec, walls: [bool; 2]) -> Result<
         strip(StripKind::EdgeLine, -line_outer, -line_inner),
         strip(StripKind::EdgeLine, line_inner, line_outer),
     ];
-    let mut colliders: Vec<Collider> = road_geom::curb_rects(&center, width_m, curb)
+    let colliders: Vec<Collider> = road_geom::curb_rects(&center, width_m, curb)
         .into_iter()
         .map(|rect| Collider {
             rect,
@@ -310,16 +308,6 @@ pub fn road_piece(points: &[Vec2], spec: &RoadSpec, walls: [bool; 2]) -> Result<
             kind: ColliderKind::Curb,
         })
         .collect();
-    // 끝 벽: 끝점 바깥쪽으로 벽 두께 절반만큼 물려 둔다.
-    let last = center.len() - 1;
-    let ends = [(center[0], center[1]), (center[last], center[last - 1])];
-    for (wanted, (end, inner)) in walls.into_iter().zip(ends) {
-        if !wanted {
-            continue;
-        }
-        let outward = (end - inner).normalize();
-        colliders.push(end_wall(end, outward, width_m + 2.0 * curb));
-    }
     let reach = half + curb;
     let mut outline = road_geom::offset_line(&center, -reach);
     outline.extend(road_geom::offset_line(&center, reach).into_iter().rev());
@@ -331,20 +319,7 @@ pub fn road_piece(points: &[Vec2], spec: &RoadSpec, walls: [bool; 2]) -> Result<
     })
 }
 
-/// 노면 밖에 끝 벽을 놓아 입구 단면에서 주행 영역을 닫는다.
-pub(super) fn end_wall(end: Vec2, outward: Vec2, width: f32) -> Collider {
-    Collider {
-        rect: GroundRect {
-            center: end + outward * (END_WALL_THICKNESS_M / 2.0),
-            half_size: Vec2::new(width / 2.0, END_WALL_THICKNESS_M / 2.0),
-            heading_rad: road_geom::heading_of(outward),
-        },
-        height_m: END_WALL_HEIGHT_M,
-        kind: ColliderKind::Wall,
-    }
-}
-
-/// 중심선 시작 쪽 끝 벽에서 차체 뒤끝까지 [`START_REAR_CLEARANCE_M`]인 곳의 시작 자세를 만든다. 짧으면 오류.
+/// 중심선 시작 쪽 도로 끝에서 차체 뒤끝까지 [`START_REAR_CLEARANCE_M`]인 곳의 시작 자세를 만든다. 짧으면 오류.
 pub fn start_pose(center: &[Vec2]) -> Result<Motion, String> {
     let rear_overhang = VEHICLE_FOOTPRINT.length_m / 2.0 - VEHICLE_FOOTPRINT.rear_axle_to_center_m;
     let front_reach = VEHICLE_FOOTPRINT.rear_axle_to_center_m + VEHICLE_FOOTPRINT.length_m / 2.0;
@@ -366,7 +341,7 @@ pub fn start_pose(center: &[Vec2]) -> Result<Motion, String> {
     })
 }
 
-/// 중심선 끝 쪽 끝 벽에서 차체 앞끝까지 [`START_REAR_CLEARANCE_M`]인 곳의 목표 자세(진행 방향)를 만든다. 짧으면 오류.
+/// 중심선 끝 쪽 도로 끝에서 차체 앞끝까지 [`START_REAR_CLEARANCE_M`]인 곳의 목표 자세(진행 방향)를 만든다. 짧으면 오류.
 ///
 /// 시작 자세와 같은 여유를 끝 쪽에 둔 것이며, 경로 끝 목표 표시(4-6)에 쓴다.
 pub fn goal_pose(center: &[Vec2]) -> Result<Motion, String> {
@@ -745,7 +720,7 @@ mod tests {
     }
 
     /// 중심선을 따라 북동쪽으로 뻗은 직선 도로에서 시작 자세가 비접촉이고,
-    /// 직진하면 반대쪽 끝 벽에서 처음 막히며, 모든 영역이 유한·양수 크기인지 확인한다.
+    /// 직진하면 막히지 않고 반대쪽 도로 끝을 지나며, 모든 영역이 유한·양수 크기인지 확인한다.
     #[test]
     fn straight_road_course_is_drivable_end_to_end() {
         let direction = Vec2::new(1.0, -1.0).normalize();
@@ -783,13 +758,13 @@ mod tests {
                 &mut contact,
             )
         });
-        assert!(impact.is_some(), "never blocked");
+        assert!(impact.is_none(), "unexpected obstruction");
         let front = Vec2::new(motion.x_m, motion.z_m)
             + direction
                 * (VEHICLE_FOOTPRINT.rear_axle_to_center_m + VEHICLE_FOOTPRINT.length_m / 2.0);
         assert!(
-            front.distance(line[1]) < 0.05,
-            "stopped with front at {front:?}"
+            (front - line[1]).dot(direction) > 0.0,
+            "did not pass road end: {front:?}"
         );
     }
 
@@ -840,19 +815,7 @@ mod tests {
         let mut motion = course.start;
         let mut contact = ContactState::default();
         let params = DynamicsParams::default();
-        let impact = (0..64 * 240).find_map(|_| {
-            step_with_obstacles(
-                &mut state,
-                &mut motion,
-                &params,
-                1.0 / 64.0,
-                &VEHICLE_FOOTPRINT,
-                &obstacles,
-                &mut contact,
-            )
-        });
-        assert!(impact.is_some(), "never blocked");
-        // 마지막 노드(위도 34.7488786, 경도 127.7474190)의 지역 좌표 근처에서 멈춘다.
+        // 마지막 노드(위도 34.7488786, 경도 127.7474190)의 지역 좌표.
         let end = project(
             LatLon {
                 lat: 34.7509700,
@@ -863,13 +826,30 @@ mod tests {
                 lon: 127.7474190,
             },
         );
-        let (fx, fz) = motion.forward();
-        let front = Vec2::new(motion.x_m, motion.z_m)
-            + Vec2::new(fx, fz)
-                * (VEHICLE_FOOTPRINT.rear_axle_to_center_m + VEHICLE_FOOTPRINT.length_m / 2.0);
+        // 끝 벽이 없으므로 연석에 닿거나 240초가 지날 때까지 달리며 차체 앞끝이 도로 끝에 가장 가까웠던 거리를 잰다.
         // OSM 중심선은 구간마다 최대 약 0.6° 꺾인다. 조향 없이 첫 구간 방향으로만 달리면 끝까지
-        // 약 1 m 옆으로 밀려 끝 부근에서 모서리가 먼저 연석에 닿을 수 있으므로 2 m 안을 기준으로 본다.
-        assert!(front.distance(end) < 2.0, "front {front:?}, end {end:?}");
+        // 약 1 m 옆으로 밀리므로 2 m 안을 기준으로 본다.
+        let mut closest = f32::INFINITY;
+        for _ in 0..64 * 240 {
+            let impact = step_with_obstacles(
+                &mut state,
+                &mut motion,
+                &params,
+                1.0 / 64.0,
+                &VEHICLE_FOOTPRINT,
+                &obstacles,
+                &mut contact,
+            );
+            let (fx, fz) = motion.forward();
+            let front = Vec2::new(motion.x_m, motion.z_m)
+                + Vec2::new(fx, fz)
+                    * (VEHICLE_FOOTPRINT.rear_axle_to_center_m + VEHICLE_FOOTPRINT.length_m / 2.0);
+            closest = closest.min(front.distance(end));
+            if impact.is_some() || front.distance(end) > closest + 5.0 {
+                break;
+            }
+        }
+        assert!(closest < 2.0, "closest {closest}, end {end:?}");
     }
 
     /// 예전(3-4) 20° 상한을 넘는 꺾임도 넓은 도로에서 필렛으로 만들어지는지 확인한다(연석 틈은 road_geom 시험).

@@ -24,11 +24,13 @@ pub mod pbf_extract;
 #[cfg(test)]
 pub(crate) mod pbf_fixture;
 pub mod pbf_source;
+pub mod pedestrians;
 pub mod places;
 pub mod road_blocks;
 pub mod road_geom;
 pub mod road_polygons;
 pub mod road_snapshot;
+pub mod road_surface;
 pub mod route;
 pub mod route_guidance;
 pub mod route_plan;

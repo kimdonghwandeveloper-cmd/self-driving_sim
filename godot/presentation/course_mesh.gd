@@ -18,12 +18,13 @@ const GOAL_LABEL_Y_M := 3.0
 const ELEVATION_STEP_M := 4.0
 const TERRAIN_MARGIN_M := 160.0
 const CourseTerrain = preload("res://presentation/course_terrain.gd")
+const MapModels = preload("res://presentation/map_models.gd")
 const ROAD_SURFACE_OFFSET_M := 0.012
 var _sample_height: Callable
 var _terrain: CourseTerrain
 
 ## 이전 메시를 제거하고 전달받은 코스 스냅샷만 그린다.
-func build(data: Dictionary, height_at: Callable = Callable()) -> void:
+func build(data: Dictionary, height_at: Callable = Callable(), far_height: Callable = Callable()) -> void:
 	_sample_height = height_at
 	_terrain = null
 	for child in get_children():
@@ -34,6 +35,14 @@ func build(data: Dictionary, height_at: Callable = Callable()) -> void:
 	if height_at.is_valid():
 		_terrain = CourseTerrain.new(ground_bounds(data).grow(TERRAIN_MARGIN_M), height_at)
 	var asphalt := textured("road", Color("5b6164"), Color("72787b"), ASPHALT_TILE_M)
+	var surfaces := {"asphalt": asphalt}
+	var palette := {
+		"concrete": [Color("aaa8a0"), Color("c0beb7")],
+		"dirt": [Color("76533a"), Color("997757")],
+		"sand": [Color("c9af76"), Color("e9d7a5")],
+		"gravel": [Color("767572"), Color("aaa89e")],
+		"pavers": [Color("975f51"), Color("b5826d")],
+	}
 	var concrete := textured("curb", Color("b3b5ae"), Color("d2d3cc"), CONCRETE_TILE_M)
 	var paint := {}
 	for kind in ["edge_line", "stop_line"]:
@@ -57,14 +66,23 @@ func build(data: Dictionary, height_at: Callable = Callable()) -> void:
 				var d := right[i].lerp(right[i + 1], t1)
 				vertices.append_array(PackedVector3Array([a, b, c, b, d, c]))
 		var is_line: bool = strip.kind == "edge_line"
-		_triangles(vertices, 0.016 if is_line else ROAD_SURFACE_OFFSET_M, paint.edge_line if is_line else asphalt, not is_line)
-	# 면은 모두 메시 하나로 합친다(도로 면 코스는 면이 천 개가 넘는다).
-	var area_vertices := PackedVector3Array()
+		var kind := str(strip.get("surface", "asphalt"))
+		if not surfaces.has(kind) and palette.has(kind):
+			surfaces[kind] = textured(kind, palette[kind][0], palette[kind][1], ASPHALT_TILE_M)
+		_triangles(vertices, 0.016 if is_line else ROAD_SURFACE_OFFSET_M, paint.edge_line if is_line else surfaces.get(kind, asphalt), not is_line)
+	# 교차로·이음 면은 재질별로 묶어 띠와 같은 재질을 적용한다.
+	var batches := {}
 	for area in data.get("areas", []):
+		var kind := str(area.get("surface", "asphalt"))
+		if not surfaces.has(kind) and palette.has(kind):
+			surfaces[kind] = textured(kind, palette[kind][0], palette[kind][1], ASPHALT_TILE_M)
+		if not batches.has(kind):
+			batches[kind] = PackedVector3Array()
 		var boundary: PackedVector3Array = area.boundary
 		for i in range(boundary.size()):
-			area_vertices.append_array(PackedVector3Array([area.center, boundary[i], boundary[(i + 1) % boundary.size()]]))
-	_triangles(area_vertices, ROAD_SURFACE_OFFSET_M, asphalt, true)
+			batches[kind].append_array(PackedVector3Array([area.center, boundary[i], boundary[(i + 1) % boundary.size()]]))
+	for kind in batches:
+		_triangles(batches[kind], ROAD_SURFACE_OFFSET_M, surfaces.get(kind, asphalt), true)
 	for marking in data.get("markings", []):
 		_box(marking.rect, 0.004, 0.016, COLORS.stop_line, paint.get(marking.kind, paint.stop_line))
 	_colliders(data.get("colliders", []), concrete)
@@ -74,8 +92,17 @@ func build(data: Dictionary, height_at: Callable = Callable()) -> void:
 		terrain_node.mesh = _terrain.build_mesh(data.get("scenery", {}))
 		var terrain_material := material(Color.WHITE)
 		terrain_material.vertex_color_use_as_albedo = true
+		terrain_material.vertex_color_is_srgb = true
+		terrain_material.metallic_specular = 0.0
 		terrain_node.material_override = terrain_material
 		add_child(terrain_node)
+		if far_height.is_valid():
+			var far := MeshInstance3D.new()
+			far.name = "FarTerrain"
+			far.mesh = preload("res://presentation/far_terrain.gd").build(_terrain, far_height)
+			far.material_override = terrain_material
+			far.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+			add_child(far)
 	else:
 		_build_scenery(data.get("scenery", {}))
 	_buildings(data.get("buildings", []))
@@ -113,6 +140,18 @@ func _buildings(buildings: Array) -> void:
 		var roof_y := height
 		if _terrain != null:
 			roof_y += _terrain.foundation_top(footprint)
+		var style := str(building.get("facade", building.get("kind", "residential")))
+		var rise := MapModels.roof_rise(footprint, style, height)
+		roof_y -= rise
+		height -= rise
+		var seed_id := str(building.get("id", "")).hash()
+		var tint := _facade_tint(style).darkened((seed_id % 13) * 0.01)
+		var floors := maxf(1.0, float(building.get("levels", roundf(height / 3.0))))
+		var bay := (5.8 if style == "industrial" else 2.8) + (seed_id % 7) * 0.12
+		var entrance := 0
+		for i in range(1, n):
+			if footprint[i].distance_to(footprint[(i + 1) % n]) > footprint[entrance].distance_to(footprint[(entrance + 1) % n]):
+				entrance = i
 
 		# 1. 벽면 (수직 쿼드 및 UV 좌표 매핑)
 		for i in range(n):
@@ -127,26 +166,29 @@ func _buildings(buildings: Array) -> void:
 			var wall_len := edge.length()
 			var normal := Vector3(edge.z, 0, -edge.x).normalized()
 
-			# 두 개의 삼각형으로 벽면 사각형 구성
-			var uvs := [
-				Vector2(0, 0),
-				Vector2(wall_len / 4.0, 0),
-				Vector2(wall_len / 4.0, height / 3.0),
-				Vector2(0, 0),
-				Vector2(wall_len / 4.0, height / 3.0),
-				Vector2(0, height / 3.0)
-			]
-			var wall_verts := [a, b, b_top, a, b_top, a_top]
-			for idx in range(6):
+			# 기초가 경사져도 층 구분선은 수평이다. 가장 긴 벽에만 출입구를 둔다.
+			var columns := maxi(1, roundi(wall_len / bay))
+			var door := seed_id % columns if i == entrance else -1
+			for vertex: Vector3 in [a, b, b_top, a, b_top, a_top]:
+				var u := columns if vertex == b or vertex == b_top else 0
+				var v := (vertex.y - (roof_y - height)) * floors / height
 				wall_tool.set_normal(normal)
-				wall_tool.set_uv(uvs[idx])
-				wall_tool.add_vertex(wall_verts[idx])
+				wall_tool.set_color(tint.srgb_to_linear())
+				wall_tool.set_uv(Vector2(u, v))
+				wall_tool.set_uv2(Vector2(door, 1 if style == "commercial" else 0))
+				wall_tool.add_vertex(vertex)
 				wall_count += 1
 
 		# 2. 지붕 (다각형 삼각분할)
-		var roof_tris := _triangulate_roof(footprint, roof_y)
-		for v: Vector3 in roof_tris:
-			roof_tool.set_normal(Vector3.UP)
+		var roof_tris := MapModels.pitched_roof(footprint, roof_y, rise, style == "industrial") if rise > 0.0 else _triangulate_roof(footprint, roof_y)
+		var roof_color := Color("5f6368")
+		if rise > 0.0:
+			roof_color = Color("537493") if style == "industrial" else Color("915a45")
+		roof_tool.set_color(roof_color)
+		for i in roof_tris.size():
+			var v := roof_tris[i]
+			if i % 3 == 0:
+				roof_tool.set_normal((roof_tris[i + 2] - v).cross(roof_tris[i + 1] - v).normalized() if rise > 0.0 else Vector3.UP)
 			roof_tool.set_uv(Vector2(v.x / 10.0, v.z / 10.0))
 			roof_tool.add_vertex(v)
 			roof_count += 1
@@ -162,17 +204,25 @@ func _buildings(buildings: Array) -> void:
 		var roof_node := MeshInstance3D.new()
 		roof_node.name = "Buildings_Roofs"
 		roof_node.mesh = roof_tool.commit()
-		roof_node.material_override = material(Color("5f6368"))
+		var roof_material := material(Color.WHITE)
+		roof_material.vertex_color_use_as_albedo = true
+		roof_material.vertex_color_is_srgb = true
+		roof_node.material_override = roof_material
 		add_child(roof_node)
 
-## 3D 건물 외벽용 콘크리트 무광 재질을 생성한다.
-func _building_wall_material() -> StandardMaterial3D:
-	var mat := StandardMaterial3D.new()
-	mat.albedo_color = Color("b4b8b6")
-	mat.roughness = 0.85
-	mat.metallic = 0.05
-	mat.specular_mode = StandardMaterial3D.SPECULAR_SCHLICK_GGX
-	mat.shading_mode = StandardMaterial3D.SHADING_MODE_PER_PIXEL
+## 건물 용도별 외장재의 기본색을 고른다.
+func _facade_tint(style: String) -> Color:
+	match style:
+		"apartments": return Color("e1dfd6")
+		"school": return Color("bd8263")
+		"industrial": return Color("91a6b4")
+		"commercial": return Color("b0b9bc")
+		_: return Color("d5bfa6")
+
+## 창문·층·출입구를 한 벽 배치의 좌표에서 그린다.
+func _building_wall_material() -> ShaderMaterial:
+	var mat := ShaderMaterial.new()
+	mat.shader = preload("res://presentation/building_facade.gdshader")
 	return mat
 
 ## 지붕 다각형을 2D 귀 잘라내기(Ear-clipping)로 삼각분할하여 꼭짓점 목록을 반환한다.
@@ -204,11 +254,14 @@ func _colliders(colliders: Array, concrete: Material) -> void:
 	for collider in colliders:
 		var height: float = collider.height_m
 		var rect: Dictionary = collider.rect
-		var box := BoxMesh.new()
-		box.size = Vector3(rect.size.x, height, rect.size.y)
 		if not tools.has(collider.kind):
 			tools[collider.kind] = SurfaceTool.new()
 			tools[collider.kind].begin(Mesh.PRIMITIVE_TRIANGLES)
+		if collider.kind == "curb":
+			MapModels.append_curb(tools[collider.kind], rect, height, _sample_height, ELEVATION_STEP_M)
+			continue
+		var box := BoxMesh.new()
+		box.size = Vector3(rect.size.x, height, rect.size.y)
 		var place := Transform3D(Basis(Vector3.UP, rect.heading_rad), rect.center + Vector3(0, height * 0.5, 0))
 		if _sample_height.is_valid():
 			box.subdivide_depth = maxi(0, ceili(box.size.z / ELEVATION_STEP_M) - 1)
@@ -328,6 +381,14 @@ static func material(color: Color) -> StandardMaterial3D:
 ## 두 색 사이를 오가는 잡음 무늬 재질을 만든다. 월드 좌표 투영(triplanar)이라 메시에 UV가 없어도 되고,
 ## `tile_m`마다 무늬가 반복된다. 같은 `seed_name`이면 같은 무늬다.
 static func textured(seed_name: String, dark: Color, light: Color, tile_m: float) -> StandardMaterial3D:
+	var result := material(Color.WHITE)
+	result.uv1_triplanar = true
+	result.uv1_world_triplanar = true
+	result.uv1_scale = Vector3.ONE / tile_m
+	result.roughness = 0.95
+	if seed_name in ["pavers", "concrete"]:
+		result.albedo_texture = MapModels.pavement_texture(seed_name == "pavers", dark, light)
+		return result
 	var noise := FastNoiseLite.new()
 	noise.seed = hash(seed_name)
 	noise.noise_type = FastNoiseLite.TYPE_SIMPLEX_SMOOTH
@@ -342,12 +403,7 @@ static func textured(seed_name: String, dark: Color, light: Color, tile_m: float
 	texture.seamless = true
 	texture.noise = noise
 	texture.color_ramp = ramp
-	var result := material(Color.WHITE)
 	result.albedo_texture = texture
-	result.uv1_triplanar = true
-	result.uv1_world_triplanar = true
-	result.uv1_scale = Vector3.ONE / tile_m
-	result.roughness = 0.95
 	return result
 
 ## 코스 사전의 노면·띠·면·경계가 차지하는 수평 범위(x, z)를 구한다. 비어 있으면 원점 크기 0.

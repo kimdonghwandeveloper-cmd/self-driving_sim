@@ -627,18 +627,27 @@ pub fn build_route_course_detailed(
                 None => message.into(),
             }
         })?;
-        let walls = [
-            !builds.contains_key(&a) && ring_key(a).is_none(),
-            !builds.contains_key(&b) && ring_key(b).is_none(),
-        ];
         // 단순화한 교차로가 든 조각을 만들 수 없으면 그 교차로를 원인으로 본다.
-        let piece = map::road_piece(&trimmed, &spec, walls).map_err(|message| match simplified
-            .iter()
-            .find(|&&k| a < k && k < b)
-        {
-            Some(&k) => BuildFailure::at(route[k], message),
-            None => message.into(),
+        let mut piece = map::road_piece(&trimmed, &spec).map_err(|message| {
+            match simplified.iter().find(|&&k| a < k && k < b) {
+                Some(&k) => BuildFailure::at(route[k], message),
+                None => message.into(),
+            }
         })?;
+        let styles: Vec<_> = route[a..=b]
+            .windows(2)
+            .map(|pair| {
+                let way = graph.way_between(pair[0], pair[1]).unwrap();
+                (
+                    at(pair[0]),
+                    super::road_surface::RoadStyle::from_tags(
+                        way.highway().unwrap_or(""),
+                        &way.tags,
+                    ),
+                )
+            })
+            .collect();
+        super::road_surface::style_piece(&mut piece, &styles, spec.width_m, spec.curb_thickness_m);
         // 교차로를 건너는 안내선: 앞 조각 끝과 이 조각 시작에 접하는 원호.
         if builds.contains_key(&a)
             && let [.., before, from] = guide[..]
@@ -843,7 +852,6 @@ fn build_junction(
     )?;
     let mut cut = BTreeMap::new();
     let mut stubs = Vec::new();
-    let mut closed_arms = Vec::new();
     for (k, &(neighbor, _)) in neighbors.iter().enumerate() {
         let (points, arm, cut_m) = (&polylines[k], arms[k], shape.cut_m[k]);
         // 잘라 낼 거리까지는 팔이 곧아야 도로 조각이 교차로 면 입구와 정확히 맞는다.
@@ -868,28 +876,36 @@ fn build_junction(
         cut.insert(neighbor, cut_m);
         if !route_neighbors.contains(&neighbor) {
             if settings.stub_length_m == 0.0 {
-                closed_arms.push(map::end_wall(
-                    center + arm.direction * cut_m,
-                    arm.direction,
-                    2.0 * (arm.half_width_m + spec.curb_thickness_m),
-                ));
                 continue;
             }
             let end = (cut_m + settings.stub_length_m).min(length);
             let stub_points = trim(points, cut_m, length - end)?;
-            stubs.push(map::road_piece(&stub_points, spec, [false, true])?);
+            let way = neighbors[k].1;
+            let style =
+                super::road_surface::RoadStyle::from_tags(way.highway().unwrap_or(""), &way.tags);
+            let mut stub = map::road_piece(&stub_points, spec)?;
+            super::road_surface::style_piece(
+                &mut stub,
+                &[(center, style)],
+                spec.width_m,
+                spec.curb_thickness_m,
+            );
+            stubs.push(stub);
         }
     }
+    let style = super::road_surface::RoadStyle::junction(neighbors.iter().map(|(_, way)| {
+        super::road_surface::RoadStyle::from_tags(way.highway().unwrap_or(""), &way.tags)
+    }));
     let curbs = shape
         .corners
         .iter()
+        .filter(|_| style.curb)
         .flat_map(|corner| road_geom::side_curb_rects(corner, 0.0, spec.curb_thickness_m, -1.0))
         .map(|rect| Collider {
             rect,
             height_m: 0.25,
             kind: ColliderKind::Curb,
         })
-        .chain(closed_arms)
         .collect();
     // 정당한 접합 범위: 입구(잘라 낸 곳의 연석 바깥 모서리)까지와, 이웃한 팔의 연석 바깥선이 서로 갈라지는 곳까지.
     let outer = half + spec.curb_thickness_m;
@@ -911,6 +927,7 @@ fn build_junction(
     Ok(JunctionBuild {
         cut,
         area: Area {
+            surface: style.surface,
             center,
             boundary: shape.boundary,
         },
@@ -1107,14 +1124,14 @@ mod tests {
                     .filter(|c| c.kind == ColliderKind::Wall)
                     .count()
             };
-            assert_eq!(walls(&without_stubs), walls(&built), "{name}");
+            assert_eq!((walls(&without_stubs), walls(&built)), (0, 0), "{name}");
             let result = follow_path(&without_stubs.course, &without_stubs.guide, 3.0);
             assert_eq!(result.impacts, 0, "{name}: {result:?}");
             assert!(result.remaining_m < 12.5, "{name}: {result:?}");
         }
     }
 
-    /// 경로 끝 목표 자세가 마지막 조각 끝 벽에서 차체 앞끝까지 5 m 여유인 곳에서 진행 방향을 향하고,
+    /// 경로 끝 목표 자세가 마지막 조각 끝에서 차체 앞끝까지 5 m 여유인 곳에서 진행 방향을 향하고,
     /// 연석·벽에 닿지 않는지 확인한다(4-6 경로 끝 목표 표시).
     #[test]
     fn route_goal_sits_before_end_wall() {
@@ -1305,6 +1322,41 @@ mod tests {
             ));
         }
         (ways, ring, outer)
+    }
+
+    /// 진입로가 포장이어도 모래 고리와 입구 면에는 같은 주행 저항이 적용된다.
+    #[test]
+    fn sand_roundabout_extends_to_its_mouths() {
+        use super::super::road_surface::{SoftGround, Surface};
+        let (fixture, ring, outer) = roundabout_fixture();
+        let mut ways = parse(fixture);
+        ways.iter_mut()
+            .find(|w| w.id == 300)
+            .unwrap()
+            .tags
+            .insert("surface".into(), "sand".into());
+        let mut route = vec![outer[3]];
+        route.extend((18..=30).map(|k| ring[k % 24]));
+        route.push(outer[1]);
+        let built =
+            build_route_course("sand-ring", &ways, &allowed(), &route, 4., Vec::new()).unwrap();
+        let ground = SoftGround::new(&built.course.strips, &built.course.areas);
+        let ring_strip = built
+            .course
+            .strips
+            .iter()
+            .find(|s| s.surface == Surface::Sand)
+            .unwrap();
+        assert!(ground.resistance((ring_strip.left[3] + ring_strip.right[3]) * 0.5) > 0.);
+        assert!(!built.course.areas.is_empty());
+        assert!(
+            built
+                .course
+                .areas
+                .iter()
+                .all(|a| a.surface == Surface::Sand && ground.resistance(a.center) > 0.)
+        );
+        assert_eq!(ground.resistance(built.guide[0]), 0.);
     }
 
     /// 회전교차로를 첫째·둘째·셋째 출구로 지나는 경로가 원형 차로로 만들어지고 연석에 닿지 않고 달린다.

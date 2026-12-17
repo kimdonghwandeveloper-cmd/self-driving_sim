@@ -19,6 +19,9 @@ type Tags = BTreeMap<String, String>;
 /// 표본 지역 감사 결과. 문제 목록은 최대 50건이고 전체 수는 따로 센다.
 #[derive(Debug, Default, Serialize)]
 pub struct AuditReport {
+    pub mapped_tree_nodes: usize,
+    pub footway_ways: usize,
+    pub road_surfaces: BTreeMap<String, usize>,
     pub expected_roads: usize,
     pub expected_buildings: usize,
     pub bridge_ways: usize,
@@ -92,19 +95,29 @@ fn audit<R: Read + Send>(
         .map(|place| (place.id.clone(), place))
         .collect();
     let mut nodes: Vec<(i64, Point)> = Vec::new();
+    let mut report = AuditReport::default();
     ElementReader::new(open()?)
         .for_each(|element| match element {
             Element::Node(node) => {
+                if touches(bbox, &[[node.decimicro_lat(), node.decimicro_lon()]])
+                    && node.tags().any(|(k, v)| k == "natural" && v == "tree")
+                {
+                    report.mapped_tree_nodes += 1;
+                }
                 nodes.push((node.id(), [node.decimicro_lat(), node.decimicro_lon()]))
             }
             Element::DenseNode(node) => {
+                if touches(bbox, &[[node.decimicro_lat(), node.decimicro_lon()]])
+                    && node.tags().any(|(k, v)| k == "natural" && v == "tree")
+                {
+                    report.mapped_tree_nodes += 1;
+                }
                 nodes.push((node.id(), [node.decimicro_lat(), node.decimicro_lon()]))
             }
             _ => {}
         })
         .map_err(|e| format!("audit PBF nodes: {e}"))?;
     nodes.sort_unstable_by_key(|node| node.0);
-    let mut report = AuditReport::default();
     let mut expected_road_ids = std::collections::BTreeSet::new();
     let mut expected_building_ids = std::collections::BTreeSet::new();
     ElementReader::new(open()?)
@@ -130,7 +143,8 @@ fn audit<R: Read + Send>(
                 && !tags.contains_key("highway")
                 && refs.len() >= 4
                 && refs.first() == refs.last();
-            if !road && !building {
+            let footway = tags.get("highway").is_some_and(|v| v == "footway");
+            if !road && !building && !footway {
                 return;
             }
             let points: Vec<_> = refs
@@ -146,6 +160,20 @@ fn audit<R: Read + Send>(
             let known: Vec<_> = points.iter().flatten().copied().collect();
             if !touches(bbox, &known) {
                 return;
+            }
+            if footway {
+                report.footway_ways += 1;
+                return;
+            }
+            if road {
+                *report
+                    .road_surfaces
+                    .entry(
+                        tags.get("surface")
+                            .cloned()
+                            .unwrap_or_else(|| "(unknown)".into()),
+                    )
+                    .or_default() += 1;
             }
             let Some(mut points) = points.into_iter().collect::<Option<Vec<_>>>() else {
                 report.problem(format!("source way {} has missing nodes", way.id()));

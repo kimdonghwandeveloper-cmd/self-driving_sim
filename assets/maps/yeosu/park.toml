@@ -1,0 +1,13 @@
+# 보행 전용 갤러리를 벗어나 국제관 남측 차도에서 기념관 방향으로 출발한다.
+format = "road-lines-v1"
+name = "yeosu-park"
+lines = "roads.json"
+walls = "walls.json"
+width_scale = 1.0
+min_width_m = 5.0
+start = [-280.0, 158.5]
+start_heading_deg = -126.3
+notices = [
+    "© OpenStreetMap contributors · ODbL · https://www.openstreetmap.org/copyright",
+    "청록색은 OSM 셔틀차로, 밝은 판석은 보행로입니다. 실제 운행 허가를 나타내지 않는 교육용 지도입니다.",
+]

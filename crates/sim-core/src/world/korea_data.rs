@@ -37,9 +37,9 @@ pub const FORMAT_V1: &str = "korea-data-v1";
 /// 신규 전국 자료 형식 (PLAN 4-12 건물 태그/층수/높이 보존).
 pub const FORMAT_V2: &str = "korea-data-v2";
 /// 현재 생성하는 자료 형식 이름.
-pub const FORMAT: &str = FORMAT_V2;
+pub const FORMAT: &str = "korea-data-v3";
 /// 지역 스냅샷 본문의 `generator` 값(Geofabrik 추출 접두어와 다르다: 연결 정보 없는 Overpass 형식으로 읽힌다).
-pub const GENERATOR: &str = "self-driving-sim korea-data v2";
+pub const GENERATOR: &str = "self-driving-sim korea-data v3";
 /// 머리 정보 파일.
 pub const MANIFEST_FILE: &str = "manifest.toml";
 /// 도로 묶음 파일.
@@ -71,7 +71,7 @@ pub const ROAD_KINDS: [&str; 17] = [
     "busway",
 ];
 /// 도로에 남기는 태그. 순서가 형식의 일부다(번호로 저장).
-pub const ROAD_KEYS: [&str; 15] = [
+pub const ROAD_KEYS: [&str; 17] = [
     "highway",
     "name",
     "oneway",
@@ -87,6 +87,8 @@ pub const ROAD_KEYS: [&str; 15] = [
     "maxspeed",
     "area",
     "incline",
+    "surface",
+    "kerb",
 ];
 /// 회전 제한 관계에 남기는 태그. 순서가 형식의 일부다.
 pub const RESTRICTION_KEYS: [&str; 4] = ["type", "restriction", "restriction:motorcar", "except"];
@@ -766,9 +768,9 @@ impl KoreaData {
             .map_err(|error| format!("cannot read {}: {error}", path.display()))?;
         let manifest: Manifest = toml::from_str(&text)
             .map_err(|error| format!("invalid {}: {error}", path.display()))?;
-        if manifest.format != FORMAT_V2 && manifest.format != FORMAT_V1 {
+        if !matches!(manifest.format.as_str(), FORMAT | FORMAT_V2 | FORMAT_V1) {
             return Err(format!(
-                "{} has format `{}`; this program reads `{FORMAT_V2}` or `{FORMAT_V1}` (rebuild the data)",
+                "{} has format `{}`; this program reads `{FORMAT}`, `{FORMAT_V2}` or `{FORMAT_V1}` (rebuild the data)",
                 path.display(),
                 manifest.format
             ));
@@ -842,7 +844,7 @@ impl KoreaData {
             }
             if let Some(body) = self.places.tile(tile)? {
                 let place_records = match self.manifest.format.as_str() {
-                    FORMAT_V2 => decode_places_v2(tile, &body)
+                    FORMAT | FORMAT_V2 => decode_places_v2(tile, &body)
                         .map_err(|error| format!("korea data v2 places decode failed: {error}"))?,
                     FORMAT_V1 => decode_places_v1(tile, &body)
                         .map_err(|error| format!("korea data v1 places decode failed: {error}"))?,
@@ -1513,7 +1515,7 @@ mod tests {
         );
         let first = &body.ways[0];
         assert_eq!(first.tags.get("name").map(String::as_str), Some("시험로"));
-        assert!(!first.tags.contains_key("surface"));
+        assert_eq!(first.tags["surface"], "asphalt");
         let [lat, lon] = fx_e7(200.0, 0.0);
         assert_eq!(first.nodes[2].id, 3);
         assert_eq!(first.nodes[2].pos.lat, fixed7(lat).parse::<f64>().unwrap());

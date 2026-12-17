@@ -134,6 +134,7 @@ pub enum StripKind {
 /// 두 경계선 사이를 잇는 띠(시각 표시, 충돌 판정 없음). 같은 순번의 점끼리 마주 본다(Phase 4-1 굽은 길).
 #[derive(Debug, Clone, PartialEq)]
 pub struct Strip {
+    pub surface: super::road_surface::Surface,
     /// 종류.
     pub kind: StripKind,
     /// 진행 방향 왼쪽 경계선.
@@ -145,6 +146,8 @@ pub struct Strip {
 /// 중심에서 본 별 모양 다각형 노면(교차로 면, Phase 4-2). 중심에서 부채꼴 삼각형으로 그린다.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Area {
+    /// 도로 접속면 재질. 별도 자료가 없는 제작 코스는 기본 아스팔트를 쓴다.
+    pub surface: super::road_surface::Surface,
     /// 부채꼴 중심(다각형 안, 모든 경계점이 보이는 점).
     pub center: Vec2,
     /// 경계 꼭짓점(반시계 순서).
@@ -162,6 +165,9 @@ pub struct BuildingDef {
     pub kind: String,
     /// 건물 높이 (m).
     pub height_m: f32,
+    /// 외벽 유형과 창문 행 수(표시 전용).
+    pub facade: &'static str,
+    pub levels: u16,
     /// 실제 높이/층수 태그가 없어 기본값으로 추정되었는지 여부.
     pub is_estimated: bool,
     /// 바닥면 윤곽 2D 꼭짓점 목록 (지면 x, z 좌표계).
@@ -662,7 +668,11 @@ mod tests {
         if !ccw {
             boundary.reverse();
         }
-        Area { center, boundary }
+        Area {
+            center,
+            boundary,
+            surface: Default::default(),
+        }
     }
 
     /// 개발 코스 두 개가 형상 계약 검사를 통과하는지 확인한다.
@@ -690,6 +700,7 @@ mod tests {
             Err(ShapeError::FanNotVisible { index: 0, .. })
         ));
         course.areas = vec![Area {
+            surface: Default::default(),
             center: Vec2::ZERO,
             boundary: vec![Vec2::X, Vec2::Y],
         }];
@@ -704,6 +715,7 @@ mod tests {
     fn strip_needs_matching_point_counts() {
         let mut course = training_course();
         course.strips = vec![Strip {
+            surface: Default::default(),
             kind: StripKind::Road,
             left: vec![Vec2::ZERO, Vec2::Y],
             right: vec![Vec2::X],
