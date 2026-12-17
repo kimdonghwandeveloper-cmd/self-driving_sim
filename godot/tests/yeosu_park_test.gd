@@ -27,7 +27,9 @@ func _run() -> void:
 	for key in ["YeosuConvention/InternationalPavilion", "Memorial", "WeatherMuseum", "AquaWest",
 			"ThemeHall", "Venezia", "UTopMarina", "SonoCalm", "ThemeFins", "HarbourRails",
 			"SonoEntrance", "StreetFurniture", "SouthPaint", "ExpoSquare", "AquaSquare", "HotelCourt",
-			"PortApron", "AquaRibbon", "MemorialCrown", "SonoPodium", "PierParking", "BridgeCables"]:
+			"PortApron", "AquaRibbon", "MemorialCrown", "SonoPodium", "PierParking", "BridgeCables",
+			"ConventionCourt", "PebbleBeach", "FerryPier", "BigOStage", "SuniPromenade", "AquariumShade",
+			"AirportBusBay", "TrafficIslands", "ExpoGarden", "SonoAnnex", "SonoArcade", "CoastGuard", "PortJetty"]:
 		if not bg.has_node(key):
 			printerr("누락 건물: ", key)
 			ok = false
@@ -37,6 +39,11 @@ func _run() -> void:
 	ok = _connected(drive, start) and ok
 	ok = _clear_buildings(drive, bg) and ok
 	ok = ok and not drive.on_road(Vector3(-56, 0, -229)) and not drive.on_road(Vector3(-250, 0, 600))
+	# 광장 한가운데, 회전교차로 중앙 화단, 호텔 별관은 노면이 아니다.
+	for point in [Vector2(-103, 124), Vector2(325, 915), Vector2(441.5, 962.6), Vector2(464, 1023)]:
+		if drive.on_road(Vector3(point.x, 0, point.y)):
+			printerr("보행·시설 구역에 남은 노면: ", point)
+			ok = false
 	vehicle.call("send_command", "engine_toggle")
 	vehicle.call("send_command", "gear_drive")
 	vehicle.call("set_manual_input", 0.4, 0.0, 0.0)
@@ -54,8 +61,9 @@ func _run() -> void:
 func _connected(drive: Drive, start: Vector3) -> bool:
 	var pending := [Vector2i(roundi(start.x / 2), roundi(start.z / 2))]
 	var visited := {}
-	var targets := [Vector2i(-88, 116), Vector2i(66, 226), Vector2i(-162, 474),
-		Vector2i(180, 594), Vector2i(104, 684), Vector2i(302, 830), Vector2i(508, 966)]
+	var targets := [Vector2i(-66, 120), Vector2i(66, 226), Vector2i(-162, 474),
+		Vector2i(-134, 514), Vector2i(180, 594), Vector2i(104, 684), Vector2i(302, 830),
+		Vector2i(508, 966), Vector2i(598, 900), Vector2i(436, 1002), Vector2i(546, 1070)]
 	while not pending.is_empty():
 		var cell: Vector2i = pending.pop_back()
 		if visited.has(cell):
@@ -115,6 +123,20 @@ func _capture(drive: Drive, dir: String) -> bool:
 		camera.position = view[1]
 		camera.look_at(view[2])
 		for frame in 5:
+			await RenderingServer.frame_post_draw
+		if root.get_texture().get_image().save_png(dir.path_join(view[0] + ".png")) != OK:
+			return false
+	# 첨부 지도와 같은 북쪽 위 정사영. 화면 배율과 평행 이동은 비교용 근사값이다.
+	camera.projection = Camera3D.PROJECTION_ORTHOGONAL
+	camera.rotation_degrees = Vector3(-90, 0, 0)
+	drive.get_world_3d().environment.fog_enabled = false
+	root.content_scale_mode = Window.CONTENT_SCALE_MODE_DISABLED
+	for view in [["north", 1107, 980, 627, 335, 1.82], ["middle", 1159, 710, 506, -280, 1.46],
+			["south_plan", 1341, 941, 239, -690, 1.46]]:
+		root.size = Vector2i(view[1], view[2])
+		camera.size = view[2] / view[5]
+		camera.position = Vector3((view[1] * 0.5 - view[3]) / view[5], 900, (view[2] * 0.5 - view[4]) / view[5])
+		for frame in 6:
 			await RenderingServer.frame_post_draw
 		if root.get_texture().get_image().save_png(dir.path_join(view[0] + ".png")) != OK:
 			return false
