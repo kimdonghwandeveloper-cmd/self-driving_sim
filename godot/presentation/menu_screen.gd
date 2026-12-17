@@ -142,13 +142,15 @@ func _toggle_settings() -> void:
 
 
 ## 기본 코스 뒤에 저장소 코스·저장 경로·시나리오를 중복 없이 등록한다.
-## 여수 엑스포·컨벤션 고정 코스는 메뉴에서 뺐다(자료는 시험·배포 검사용으로 저장소에 남아 있다).
+## 여수는 통합 자유 주행 코스만 표시하며 예전 고정 시험 코스는 등록하지 않는다.
 func _populate_courses() -> void:
 	_add_course("개발 코스 · Training", "training")
 	_add_course("차량 보정 코스 · Calibration", "calibration")
 	if ClassDB.class_exists("SimCourse"):
 		for file in ClassDB.class_call_static("SimCourse", "course_files"):
 			var label := "지도: " + str(file.label)
+			if file.course == preload("res://presentation/drive_screen.gd").YEOSU_PARK_COURSE:
+				label = "여수 엑스포 ~ 소노캄 여수 · 자유 주행"
 			_add_course(label, str(file.course))
 	if ClassDB.class_exists("SimScenario"):
 		for file in ClassDB.class_call_static("SimScenario", "scenario_files"):

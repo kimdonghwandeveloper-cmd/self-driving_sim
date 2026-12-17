@@ -1,0 +1,110 @@
+extends SceneTree
+const Drive = preload("res://presentation/drive_screen.gd")
+
+## 메뉴와 차량을 실제 주행 화면으로 연결한다.
+func _initialize() -> void:
+	call_deferred("_run")
+
+## 통합 코스를 메뉴에서 선택하고 배경·주행망·차량 출발을 검사한다.
+func _run() -> void:
+	var app := preload("res://main.tscn").instantiate()
+	root.add_child(app)
+	await process_frame
+	var index: int = app.screen.course_names.find(Drive.YEOSU_PARK_COURSE)
+	if index < 0:
+		printerr("여수 통합 코스 미등록")
+		quit(1)
+		return
+	app.screen.courses.select(index)
+	app.screen._open_course()
+	var drive: Drive = app.screen
+	if not drive.failure.is_empty() or not drive.fallback_notice.is_empty():
+		printerr(drive.failure, drive.fallback_notice)
+		quit(1)
+		return
+	var bg := drive.scene_content.get_node("YeosuBackground")
+	var ok := true
+	for key in ["YeosuConvention/InternationalPavilion", "Memorial", "WeatherMuseum", "AquaWest", "ThemeHall", "Venezia", "UTopMarina", "SonoCalm"]:
+		if not bg.has_node(key):
+			printerr("누락 건물: ", key)
+			ok = false
+	var vehicle: Node3D = drive.vehicle
+	vehicle.set("read_input", false)
+	var start := vehicle.position
+	ok = _connected(drive, start) and ok
+	ok = _clear_buildings(drive, bg) and ok
+	ok = ok and not drive.on_road(Vector3(-56, 0, -229)) and not drive.on_road(Vector3(-250, 0, 600))
+	vehicle.call("send_command", "engine_toggle")
+	vehicle.call("send_command", "gear_drive")
+	vehicle.call("set_manual_input", 0.4, 0.0, 0.0)
+	for tick in 192:
+		await physics_frame
+	ok = ok and vehicle.position.distance_to(start) > 1.0 and not vehicle.call("in_contact")
+	for arg in OS.get_cmdline_user_args():
+		if arg.begins_with("--capture="):
+			ok = await _capture(drive, arg.trim_prefix("--capture=")) and ok
+	print("YEOSU PARK ", ok)
+	app.free()
+	quit(0 if ok else 1)
+
+## 2 m 간격의 실제 노면을 탐색해 국제관에서 주요 시설과 남측 셔틀 회차로까지 연결되는지 확인한다.
+func _connected(drive: Drive, start: Vector3) -> bool:
+	var pending := [Vector2i(roundi(start.x / 2), roundi(start.z / 2))]
+	var visited := {}
+	var targets := [Vector2i(-88, 116), Vector2i(66, 226), Vector2i(-162, 474),
+		Vector2i(180, 594), Vector2i(104, 684), Vector2i(302, 830), Vector2i(508, 966)]
+	while not pending.is_empty():
+		var cell: Vector2i = pending.pop_back()
+		if visited.has(cell):
+			continue
+		visited[cell] = true
+		var p := cell * 2
+		if not drive.on_road(Vector3(p.x, 0, p.y)):
+			continue
+		targets.erase(p)
+		for direction in [Vector2i.RIGHT, Vector2i.LEFT, Vector2i.UP, Vector2i.DOWN]:
+			pending.push_back(cell + direction)
+	if not targets.is_empty():
+		printerr("연결되지 않은 지점: ", targets)
+	return targets.is_empty()
+
+## 지상 건물 벽의 아래 모서리를 1 m 간격으로 표본화해 노면을 침범하지 않는지 확인한다.
+func _clear_buildings(drive: Drive, bg: Node) -> bool:
+	for node: MeshInstance3D in bg.find_children("*", "MeshInstance3D", true, false):
+		if node.name in ["PlazaPaving", "ExpoShore", "Mainland", "ThemeIsland"] or str(node.name).begins_with("BridgeDeck"):
+			continue
+		var faces := node.mesh.get_faces()
+		for i in range(0, faces.size(), 3):
+			for j in 3:
+				var a := node.to_global(faces[i + j])
+				var b := node.to_global(faces[i + (j + 1) % 3])
+				if maxf(a.y, b.y) > 2.0:
+					continue
+				var steps := maxi(1, ceili(a.distance_to(b)))
+				for k in steps:
+					var point := a.lerp(b, float(k) / steps)
+					if drive.on_road(point):
+						printerr("건물의 도로 침범: ", node.name, " ", point)
+						return false
+	return true
+
+## 전체 범위와 남측 호텔·해안 연결부를 실제 배경에서 촬영한다.
+func _capture(drive: Drive, dir: String) -> bool:
+	for layer in drive.find_children("*", "CanvasLayer", true, false):
+		layer.visible = false
+	var camera := Camera3D.new()
+	drive.add_child(camera)
+	camera.current = true
+	camera.far = 3500
+	drive.get_world_3d().environment.fog_density = 0.00016
+	camera.fov = 52
+	for view in [["park", Vector3(-490, 760, 860), Vector3(60, 0, 450)],
+			["coast", Vector3(330, 255, 735), Vector3(-54, 0, 348)],
+			["south", Vector3(245, 164, 693), Vector3(430, 0, 930)]]:
+		camera.position = view[1]
+		camera.look_at(view[2])
+		for frame in 5:
+			await RenderingServer.frame_post_draw
+		if root.get_texture().get_image().save_png(dir.path_join(view[0] + ".png")) != OK:
+			return false
+	return true

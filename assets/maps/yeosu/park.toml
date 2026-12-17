@@ -1,0 +1,12 @@
+# 국제관 중앙 갤러리에서 남측 광장과 소노캄 방향으로 출발한다.
+format = "road-lines-v1"
+name = "yeosu-park"
+lines = "roads.json"
+width_scale = 1.0
+min_width_m = 5.0
+start = [-185.0, -10.0]
+start_heading_deg = 145.2
+notices = [
+    "© OpenStreetMap contributors · ODbL · https://www.openstreetmap.org/copyright",
+    "여수 엑스포 ~ 소노캄 · 보행로와 광장 연결부를 포함한 가상 교육 코스입니다. 실제 차량 통행로가 아닙니다.",
+]

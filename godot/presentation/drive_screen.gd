@@ -13,6 +13,7 @@ const YEOSU_COURSE := "map:testdata/yeosu-expo/course.toml"
 const YEOSU_ELEVATION_COURSE := "map:testdata/yeosu-expo/elevation-course.toml"
 ## 사용자 제작 맵의 도로 면을 그대로 노면·연석으로 쓰는 여수 코스. 배경 GLB와 같은 원점을 쓴다.
 const YEOSU_CUSTOM_ROADS_COURSE := "map:testdata/yeosu-expo/custom-roads.toml"
+const YEOSU_PARK_COURSE := "map:assets/maps/yeosu/park.toml"
 ## 내 맵 도로 코스에서 차가 도로 면 밖(열린 막다른 끝 너머)에 있을 때 HUD에 보일 안내와 도로 면 격자 칸 크기(m).
 const OFF_ROAD_NOTICE := "도로 이탈 · 맵 도로 밖입니다"
 const ROAD_CELL_M := 20.0
@@ -151,10 +152,17 @@ func start(course_name: String, force_preview: bool = false) -> void:
 	if not is_preview and fallback_notice.is_empty():
 		if course_name in [YEOSU_COURSE, YEOSU_CUSTOM_ROADS_COURSE]:
 			bounds = _add_yeosu_background(bounds)
+		elif course_name == YEOSU_PARK_COURSE:
+			var park := load("res://assets/maps/yeosu-expo/park.glb") as PackedScene
+			bounds = _add_yeosu_background(bounds, park)
+			ground.material_override = CourseMesh.material(Color("619eb6"))
+			ground.position.y = -0.6
+			# 항만 수면이 주행 카메라의 원거리 절단면 안에서 끊기지 않게 한다.
+			bounds = bounds.grow(1500.0)
 		elif course_name.begins_with(CONVENTION_PREFIX):
 			var convention_background := load(CONVENTION_BACKGROUND_PATH) as PackedScene
 			bounds = _add_yeosu_background(bounds, convention_background)
-	if course_name == YEOSU_CUSTOM_ROADS_COURSE and fallback_notice.is_empty():
+	if course_name in [YEOSU_CUSTOM_ROADS_COURSE, YEOSU_PARK_COURSE] and fallback_notice.is_empty():
 		_index_road_areas(data)
 	_fit_ground(bounds)
 	visual = Visual.new()
