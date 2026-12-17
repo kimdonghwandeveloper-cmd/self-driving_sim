@@ -14,6 +14,8 @@ const YEOSU_ELEVATION_COURSE := "map:testdata/yeosu-expo/elevation-course.toml"
 ## 사용자 제작 맵의 도로 면을 그대로 노면·연석으로 쓰는 여수 코스. 배경 GLB와 같은 원점을 쓴다.
 const YEOSU_CUSTOM_ROADS_COURSE := "map:testdata/yeosu-expo/custom-roads.toml"
 const YEOSU_PARK_COURSE := "map:assets/maps/yeosu/park.toml"
+const YeosuLanes = preload("res://presentation/yeosu_lanes.gd")
+const WALK_NOTICE := "보행 전용 구역 진입 · 즉시 정차하세요"
 ## 내 맵 도로 코스에서 차가 도로 면 밖(열린 막다른 끝 너머)에 있을 때 HUD에 보일 안내와 도로 면 격자 칸 크기(m).
 const OFF_ROAD_NOTICE := "도로 이탈 · 맵 도로 밖입니다"
 const ROAD_CELL_M := 20.0
@@ -108,6 +110,7 @@ var command_notice_until := 0
 var ground := MeshInstance3D.new()
 ## 도로 이탈 판정용 도로 면 격자(칸 → 그 칸에 걸친 면 다각형 목록). 내 맵 도로 코스에서만 채운다.
 var road_cells := {}
+var park_lanes: YeosuLanes
 ## 실제 상태를 표시하는 전용 계기판.
 var dashboard: Control
 var route_overlay: RouteOverlay
@@ -246,6 +249,9 @@ func on_road(position_3d: Vector3) -> bool:
 
 ## 항만·광장·교량의 포장과 시설명을 통합 맵에만 적용한다.
 func _finish_park(park: Node3D, course_mesh: Node3D) -> void:
+	park_lanes = YeosuLanes.new()
+	park.add_child(park_lanes)
+	park_lanes.build()
 	var plaza := CourseMesh.textured("pavers", Color("938e84"), Color("e4dfcf"), 9.0)
 	var apron := CourseMesh.textured("concrete", Color("8e9292"), Color("bfc3be"), 9.0)
 	for key in ["ExpoSquare", "AquaSquare", "HotelCourt", "PortApron"]:
@@ -430,7 +436,14 @@ func _process(_delta: float) -> void:
 	elif rig.current_view != "front":
 		hud.text += "\n" + SIDE_VIEW_NOTICE
 
-	if not road_cells.is_empty() and not on_road(vehicle.position):
+	var lane := ""
+	if park_lanes != null:
+		lane = park_lanes.usage_at(vehicle.position, on_road(vehicle.position))
+	elif not road_cells.is_empty() and not on_road(vehicle.position):
+		lane = "outside"
+	if lane == "pedestrian":
+		hud.text += "\n" + WALK_NOTICE
+	elif lane == "outside":
 		hud.text += "\n" + OFF_ROAD_NOTICE
 	var impact_line := _impact_line(vehicle.call("last_impact"), int(vehicle.call("tick_count")))
 	if not impact_line.is_empty():
@@ -444,10 +457,10 @@ func _process(_delta: float) -> void:
 	if not is_preview and (scenario_box.visible or current_course.begins_with("map:")):
 		_update_hazards(vehicle.call("scenario_hazards"))
 
-	_refresh_dashboard()
+	_refresh_dashboard(lane)
 
 ## Rust 상태만 읽어 계기판을 갱신하며 물리 상태는 변경하지 않는다.
-func _refresh_dashboard() -> void:
+func _refresh_dashboard(lane := "") -> void:
 	if not is_instance_valid(dashboard):
 		return
 	var metrics: Dictionary = vehicle.call("evaluation_metrics") if not is_preview else {"active": false}
@@ -456,7 +469,9 @@ func _refresh_dashboard() -> void:
 		alerts.append(pedestrian_alert)
 	if bool(vehicle.call("emergency_active")):
 		alerts.append("비상 정지 작동 · Backspace로 해제")
-	if not road_cells.is_empty() and not on_road(vehicle.position):
+	if lane == "pedestrian":
+		alerts.append(WALK_NOTICE)
+	elif lane == "outside":
 		alerts.append(OFF_ROAD_NOTICE)
 	var impact := _impact_line(vehicle.call("last_impact"), int(vehicle.call("tick_count")))
 	if not impact.is_empty():
@@ -466,7 +481,7 @@ func _refresh_dashboard() -> void:
 	dashboard.update_state(float(vehicle.call("speed_kmh")), str(vehicle.call("gear")),
 		hud.text, metrics, float(vehicle.call("tick_count")) / 64.0, {
 			"engine_on": bool(vehicle.call("engine_on")),
-			"view": "탑다운" if rig.external else VIEW_NAMES.get(rig.current_view, "전방"),
+			"view": ("탑다운" if rig.external else VIEW_NAMES.get(rig.current_view, "전방")) + (" · 셔틀차로" if lane == "shuttle" else ""),
 			"alert": "\n".join(alerts),
 		})
 	dashboard.update_vehicle(vehicle.position, vehicle.rotation.y)

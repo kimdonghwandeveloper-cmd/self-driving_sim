@@ -102,10 +102,23 @@ struct RoadLinesData {
     lines: Vec<RoadLineData>,
 }
 
+/// 용도를 생략한 기존 지도는 모두 일반 도로로 취급한다.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum LineUse {
+    #[default]
+    Road,
+    Shuttle,
+    Pedestrian,
+}
+
 /// 중심선 자료의 도로 하나.
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct RoadLineData {
+    /// 보행 전용 선은 표시만 하고 차량 노면과 연석의 합집합에서는 제외한다.
+    #[serde(default)]
+    usage: LineUse,
     /// 중심선 [x, z] 점(진행 순서, 2개 이상).
     points: Vec<[f32; 2]>,
     /// 맵의 도로 폭(m).
@@ -215,6 +228,10 @@ fn parse_lines(json: &str, scale: f32, min_width_m: f32) -> Result<Vec<RoadLine>
         if !(raw.width_m.is_finite() && raw.width_m > 0.0) {
             return Err(format!("line {index} has an invalid width {}", raw.width_m));
         }
+        // 연결 판정 전에 제외해야 보행로가 차도 연석에 진입구를 만들지 않는다.
+        if raw.usage == LineUse::Pedestrian {
+            continue;
+        }
         let width_m = (raw.width_m * scale).max(min_width_m);
         if !WIDTH_LIMIT_M.contains(&width_m) {
             return Err(format!(
@@ -232,6 +249,9 @@ fn parse_lines(json: &str, scale: f32, min_width_m: f32) -> Result<Vec<RoadLine>
             width_m,
             closed,
         });
+    }
+    if lines.is_empty() {
+        return Err("road lines contain no drivable segments".to_owned());
     }
     Ok(lines)
 }
@@ -1129,6 +1149,35 @@ mod tests {
         assert_eq!(merged.len(), 1, "{merged:?}");
         assert!((merged[0].a.distance(merged[0].b) - 10.0).abs() < 1e-4);
         assert!(merged[0].outward.distance(Vec2::new(1.0, 0.0)) < 1e-4);
+    }
+
+    /// 보행 전용 교차로를 추가해도 일반 도로·셔틀차로의 노면과 충돌 경계는 변하지 않는다.
+    #[test]
+    fn pedestrian_crossing_does_not_open_vehicle_curbs() {
+        let json = r#"{"format":"road-lines-v1","source":"test","origin":[0,0],"lines":[
+            {"points":[[0,0],[0,-20]],"width_m":6,"closed":false},
+            {"points":[[0,-20],[0,-40]],"width_m":6,"closed":false,"usage":"shuttle"},
+            {"points":[[-15,-10],[15,-10]],"width_m":5,"closed":false,"usage":"pedestrian"}
+        ]}"#;
+        let lines = parse_lines(json, 1.0, 5.0).unwrap();
+        assert_eq!(lines.len(), 2);
+        let start = Motion {
+            z_m: -5.0,
+            ..Motion::default()
+        };
+        let course = build_road_lines_course("crossing", &lines, start, vec![]).unwrap();
+        let polygons: Vec<_> = course.areas.iter().map(|a| a.boundary.clone()).collect();
+        let index = PolygonIndex::new(&polygons);
+        assert!(index.contains(Vec2::new(0.1, -30.0)));
+        assert!(!index.contains(Vec2::new(8.0, -10.0)));
+        let probe = GroundRect::axis_aligned(Vec2::new(3.1, -10.0), Vec2::splat(0.5));
+        assert!(
+            course
+                .colliders
+                .iter()
+                .any(|c| c.rect.overlaps(&probe, 0.0))
+        );
+        assert!(parse_lines(&json.replace("pedestrian", "typo"), 1.0, 5.0).is_err());
     }
 
     /// 저장소의 여수 맵 도로 코스가 열리고 형상 검사를 통과하며, 폭이 넓어졌다.

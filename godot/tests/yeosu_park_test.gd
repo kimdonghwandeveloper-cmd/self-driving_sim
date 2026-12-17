@@ -37,6 +37,7 @@ func _run() -> void:
 	vehicle.set("read_input", false)
 	var start := vehicle.position
 	ok = _connected(drive, start) and ok
+	ok = _check_lanes(drive) and ok
 	ok = _clear_buildings(drive, bg) and ok
 	ok = ok and not drive.on_road(Vector3(-56, 0, -229)) and not drive.on_road(Vector3(-250, 0, 600))
 	# 광장 한가운데, 회전교차로 중앙 화단, 호텔 별관은 노면이 아니다.
@@ -61,7 +62,7 @@ func _run() -> void:
 func _connected(drive: Drive, start: Vector3) -> bool:
 	var pending := [Vector2i(roundi(start.x / 2), roundi(start.z / 2))]
 	var visited := {}
-	var targets := [Vector2i(-66, 120), Vector2i(66, 226), Vector2i(-162, 474),
+	var targets := [Vector2i(-66, 120), Vector2i(-162, 474),
 		Vector2i(-134, 514), Vector2i(180, 594), Vector2i(104, 684), Vector2i(302, 830),
 		Vector2i(508, 966), Vector2i(598, 900), Vector2i(436, 1002), Vector2i(546, 1070)]
 	while not pending.is_empty():
@@ -77,7 +78,50 @@ func _connected(drive: Drive, start: Vector3) -> bool:
 			pending.push_back(cell + direction)
 	if not targets.is_empty():
 		printerr("연결되지 않은 지점: ", targets)
+	# 보행로 분리 후 외딴 주행 구간이 남지 않도록 모든 차도에 연결 표본이 있는지 확인한다.
+	var data: Dictionary = JSON.parse_string(FileAccess.get_file_as_string(Drive.YeosuLanes.PATH))
+	for line in data.lines:
+		if line.get("usage", "road") == "pedestrian":
+			continue
+		var reached := false
+		for point in line.points:
+			var cell := Vector2i(roundi(point[0] / 2), roundi(point[1] / 2))
+			if visited.has(cell) and drive.on_road(Vector3(cell.x * 2, 0, cell.y * 2)):
+				reached = true
+				break
+		if not reached:
+			printerr("고립된 차도: ", line.points[0])
+			return false
 	return targets.is_empty()
+
+## 보행교·갤러리·공원과 셔틀 본선·회차부, 호텔 진입로가 서로 다른 판정을 쓰는지 검사한다.
+func _check_lanes(drive: Drive) -> bool:
+	var lanes := drive.park_lanes
+	if lanes == null:
+		return false
+	for key in ["pedestrian", "shuttle"]:
+		var node := lanes.get_node_or_null(key) as MeshInstance3D
+		if not node or not node.mesh or node.mesh.get_surface_count() != 1:
+			return false
+	var cases := {
+		"pedestrian": [Vector2(-185, -10), Vector2(2, 179), Vector2(66, 226), Vector2(-104, 413),
+			Vector2(189, 497), Vector2(77, 591), Vector2(324, 960), Vector2(481, 965)],
+		"shuttle": [Vector2(104, 684), Vector2(220, 762), Vector2(403, 844), Vector2(508, 966)],
+		"road": [Vector2(-280, 158), Vector2(180, 594), Vector2(392, 958), Vector2(598, 900)],
+		"outside": [Vector2(-56, -229), Vector2(0, 300)],
+	}
+	for kind in cases:
+		for p: Vector2 in cases[kind]:
+			var point := Vector3(p.x, 0, p.y)
+			var actual := lanes.usage_at(point, drive.on_road(point))
+			if actual != kind:
+				printerr("통행 구분 불일치: ", p, " ", actual, " != ", kind)
+				return false
+	drive._refresh_dashboard("pedestrian")
+	if drive.dashboard.alert.text != Drive.WALK_NOTICE:
+		return false
+	drive._refresh_dashboard("shuttle")
+	return drive.dashboard.alert.text.is_empty() and drive.dashboard.state.text.contains("셔틀차로")
 
 ## 지상 건물 벽의 아래 모서리를 1 m 간격으로 표본화해 노면을 침범하지 않는지 확인한다.
 func _clear_buildings(drive: Drive, bg: Node) -> bool:
@@ -114,6 +158,8 @@ func _capture(drive: Drive, dir: String) -> bool:
 			["coast", Vector3(330, 255, 735), Vector3(-54, 0, 348)],
 			["south", Vector3(245, 164, 693), Vector3(430, 0, 930)],
 			["bridge", Vector3(-41, 1.65, 147), Vector3(44, 8, 209)],
+			["shuttle_lane", Vector3(137, 1.65, 693), Vector3(220, 0, 762)],
+			["pedestrian_zone", Vector3(-35, 34, 107), Vector3(-18, 0, 172)],
 			["theme", Vector3(54, 1.65, 247), Vector3(110, 8, 230)],
 			["aqua", Vector3(-125, 1.65, 426), Vector3(-70, 13, 506)],
 			["memorial", Vector3(-181, 1.65, 241), Vector3(-253, 15, 235)],
