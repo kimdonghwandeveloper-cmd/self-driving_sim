@@ -95,6 +95,10 @@ Godot 쪽은 이 노드의 **자식**으로 차체 메시·실내·카메라를 
 | 함수 | 설명 |
 | --- | --- |
 | `send_command(name: String) -> bool` | `"gear_park"`, `"gear_reverse"`, `"gear_neutral"`, `"gear_drive"`, `"engine_toggle"`, `"emergency_stop"`, `"emergency_release"`, `"reset_course"`. **즉시 처리하지 않고 다음 틱 대기열에 넣는다**(5절). `true`는 받아들였다는 뜻일 뿐이고 성공 여부는 `command_applied`/`command_rejected`로 안다. `false`가 되는 경우: 이름이 틀림(`godot_error!`), `is_ready() == false`, 대기열이 16개로 가득 참(`godot_warn!`). `false`면 대기열에 넣지 않는다. 같은 명령 중복은 허용(각각 처리) |
+| `set_autopilot(on: bool) -> String` | (자율 주행) 켜거나 끈다. 성공이면 `""`, 거부면 사유 `unavailable`(안내선·평가기가 없는 코스, 시나리오)·`engine_off`·`not_drive`·`emergency`·`off_route`(안내선 1.5 m·약 30° 밖)·`arrived`. 끄기는 항상 성공하고 해제 기록에 `operator`로 남는다 |
+| `set_autopilot_stops(points: PackedVector3Array) -> int` | (자율 주행) 중간 정류장 정차 지점(후륜축 위치, y 무시). 꺼져 있을 때만 바꾸며 받아들인 정류장 수를, 못 바꾸면 -1을 돌려준다. 안내선에서 4 m 넘게 떨어진 점과 출발·도착 5 m 안의 점은 버린다 |
+| `autopilot_status() -> Dictionary` | (자율 주행) `available`, `engaged`, `status`(`off`, `cruising`, `curve`, `yielding`, `approaching`, `dwelling`, `arrived`), `dwell_s`, `stops_served`, `stop_count`, `releases`, `last_reason` |
+| `autopilot_releases() -> Array` | (자율 주행) 이번 운행의 해제 기록 `[{tick, reason}]`. 시작 위치로 돌아가면 비운다 |
 | `set_manual_input(throttle, brake, steering)` | `read_input = false`일 때 쓰는 연속 입력(0..1, 0..1, -1..1). 다시 부를 때까지 **값이 유지**된다(래치). 범위 밖·NaN은 Rust `VehicleInput::sanitized` 규칙으로 자른다. 다음 틱부터 반영된다 |
 
 ### 시그널
@@ -114,6 +118,7 @@ Godot 쪽은 이 노드의 **자식**으로 차체 메시·실내·카메라를 
 | 7 | `view_changed` | `view: String` | 틱 시작과 끝 시점이 다를 때(시점 키·리셋) |
 | 8 | `debug_camera_toggled` | `on: bool` | 틱 시작과 끝 디버그 카메라가 다를 때 |
 | 9 | `tick_finished` | `tick: int` | **모든 틱의 마지막**. `tick == tick_count()` |
+| 0 | `autopilot_changed` | `engaged: bool, reason: String` | (자율 주행) 켜짐(`reason == ""`, `set_autopilot` 안에서 바로) 또는 꺼짐. 꺼짐 사유: `brake`·`steering`·`throttle`(운전자 입력), `emergency`, `gear`, `engine`, `collision`, `off_route`, `operator`, `reset`(시작 위치 복귀, 기록하지 않음). 틱 중 해제는 그 틱의 다른 시그널보다 먼저 보낸다 |
 | — | `course_failed` | `error: String` | 6절 코스 실패·패닉. `_ready` 중 또는 패닉 난 틱에 1번(연결이 늦을 수 있으니 `is_ready()`도 확인) |
 
 - `source`는 `"api"`(`send_command`) 또는 `"device"`(키보드·게임패드). `reset_course`도 같은 규칙을 따른다.
@@ -264,6 +269,9 @@ Rect = { "center": Vector3, "size": Vector2(폭 x, 길이 z), "heading_rad": flo
    | 디버그 카메라·`tick_count` | 유지 |
 
 4. **연속 입력 확정:** `read_input = true`면 2단계 값, 아니면 마지막 `set_manual_input` 값(처음은 모두 0).
+   (자율 주행) 켜져 있으면 2단계 장치 입력에 제동(0.05 초과)·조향(0.1 초과)·가속(0.05 초과)이나 비상 정지·시동·기어 요청이 있는지 먼저 본다.
+   있으면 끄고 그 장치 입력을 이 틱에 그대로 쓴다. 없으면 자율 주행기가 만든 입력으로 바꾼다(`read_input = false`여도 수동 입력 대신 쓴다).
+   틱 뒤 비상 정지·시동 꺼짐·D가 아닌 기어·새 충돌이면 끄고 사유를 기록한다.
    시동 OFF·P·비상 정지 때의 입력 무시 규칙은 Rust 상태 머신이 그대로 적용한다.
 5. **운동·충돌:** 3·4단계 결과로 Rust `step_with_obstacles`를 `DT`만큼 한 번 부른다. Bevy 판과 같은 함수·같은 파라미터를 쓴다.
    같은 틱에 리셋 뒤 가속 입력이 있으면 그대로 적용된다(D·시동 ON이면 그 틱부터 움직일 수 있다).

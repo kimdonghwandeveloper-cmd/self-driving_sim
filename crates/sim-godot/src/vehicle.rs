@@ -14,11 +14,14 @@ use sim_core::config::{
     CAMERA_CONFIG_PATH, ConfigError, VEHICLE_CONFIG_PATH, VehicleConfig, parse_operator_view,
     parse_vehicle_config, read_config,
 };
+use sim_core::input::ControlRequest;
 use sim_core::scenario::parse_scenario;
 use sim_core::scenario::result::{RESULT_DIR, ScenarioResult, save_result};
 use sim_core::scenario::run::{Control, Phase, ScenarioRun, ScenarioUpdate};
-use sim_core::session::{DriveCommand, DriveSession, QueueFull, TickReport};
+use sim_core::session::{DeviceTick, DriveCommand, DriveSession, QueueFull, TickReport};
+use sim_core::vehicle::VehicleCommand;
 use sim_core::vehicle::state::{Gear, VehicleInput};
+use sim_core::world::autopilot::{Autopilot, Readiness, Status, Walker};
 use sim_core::world::pedestrians::{self, Pedestrians};
 use sim_core::world::route_evaluation::{RouteDriveEvaluator, RouteEvaluationMetrics};
 
@@ -150,6 +153,33 @@ fn start_scenario(
     Ok((run, session, text))
 }
 
+/// 자율 주행 중 운전자 개입을 찾는다. 비상 정지·시동·기어 조작과 제동·조향·가속 입력이 있으면 해제 사유를 돌려준다.
+///
+/// 키보드는 0/1이고 게임패드는 데드존을 지난 값이므로 작은 문턱만 둔다.
+fn takeover_reason(device: &DeviceTick) -> Option<&'static str> {
+    for request in &device.requests {
+        match request {
+            ControlRequest::Command(VehicleCommand::EngageEmergencyStop) => {
+                return Some("emergency");
+            }
+            ControlRequest::Command(VehicleCommand::ToggleEngine) => return Some("engine"),
+            ControlRequest::Command(VehicleCommand::RequestGear(_))
+            | ControlRequest::GearConflict(_) => return Some("gear"),
+            ControlRequest::Command(_) => {}
+        }
+    }
+    let input = device.input?;
+    if input.brake > 0.05 {
+        Some("brake")
+    } else if input.steering.abs() > 0.1 {
+        Some("steering")
+    } else if input.throttle > 0.05 {
+        Some("throttle")
+    } else {
+        None
+    }
+}
+
 /// 차량 한 대. Rust가 입력·상태 머신·운동 모델·충돌을 처리하고 매 물리 틱 끝에 자기 자세를 갱신한다.
 #[derive(GodotClass)]
 #[class(init, base = Node3D)]
@@ -203,6 +233,10 @@ pub struct SimVehicle {
     debug_camera: bool,
     /// 틱 간격 경고를 이미 남겼는지.
     tick_rate_warned: bool,
+    /// 자율 주행기. 경로 안내선과 평가기가 있는 지도 코스에서만 만든다.
+    autopilot: Option<Autopilot>,
+    /// 이번 운행의 자율 주행 해제 기록(해제 틱, 사유). 시작 위치로 돌아가면 비운다.
+    releases: Vec<(u64, &'static str)>,
     base: Base<Node3D>,
 }
 
@@ -321,6 +355,9 @@ impl INode3D for SimVehicle {
                         }
                     }
                 }
+                if self.evaluator.is_some() {
+                    self.autopilot = Autopilot::new(&session.course().route_guidance.points, &[]);
+                }
                 self.session = Some(session);
                 self.sync_transform();
             }
@@ -358,12 +395,39 @@ impl INode3D for SimVehicle {
             return;
         }
         let run = &mut self.run;
+        let autopilot = &mut self.autopilot;
+        let walkers: Vec<Walker> = if autopilot.as_ref().is_some_and(Autopilot::engaged) {
+            self.pedestrians
+                .views()
+                .iter()
+                .map(|view| Walker {
+                    center: view.center,
+                    heading_rad: view.heading_rad,
+                })
+                .collect()
+        } else {
+            Vec::new()
+        };
+        let mut released: Option<&'static str> = None;
         let ticked = catch_unwind(AssertUnwindSafe(|| {
             let read = read_input.then(|| devices.read(session.state().is_stopped()));
-            let device = read
+            let mut device = read
                 .as_ref()
                 .map(|read| read.tick.clone())
                 .unwrap_or_default();
+            if let Some(pilot) = autopilot.as_mut().filter(|pilot| pilot.engaged()) {
+                // 운전자 조작이 있으면 그 틱부터 바로 운전자 입력을 쓴다(제어권 인계).
+                if let Some(reason) = takeover_reason(&device) {
+                    pilot.disengage();
+                    released = Some(reason);
+                } else {
+                    let speed = session.state().speed_mps();
+                    match pilot.drive(session.motion(), speed, session.params(), &walkers) {
+                        Some(input) => device.input = Some(input),
+                        None => released = Some("off_route"),
+                    }
+                }
+            }
             let (report, updates) = match run.as_mut() {
                 Some(run) => run
                     .tick(session, &device)
@@ -374,6 +438,7 @@ impl INode3D for SimVehicle {
         }));
         match ticked {
             Ok((report, updates, read)) => {
+                self.after_autopilot_tick(&report, released);
                 if report.course_reset {
                     self.view = ViewDirection::Front;
                     if let Some(evaluator) = self.evaluator.as_mut() {
@@ -462,6 +527,10 @@ impl SimVehicle {
     /// 접촉이 시작된 틱에 한 번.
     #[signal]
     fn collided();
+    /// 자율 주행이 켜지거나 꺼질 때. `reason`은 꺼진 사유(`brake`, `steering`, `throttle`, `emergency`,
+    /// `gear`, `engine`, `collision`, `off_route`, `operator`)이며 켜질 때는 빈 문자열이다.
+    #[signal]
+    fn autopilot_changed(engaged: bool, reason: GString);
     /// 틱 시작과 끝 시점이 다를 때 끝 값.
     #[signal]
     fn view_changed(view: GString);
@@ -587,6 +656,98 @@ impl SimVehicle {
                     "size" => Vector3::new(hazard.size_m[0], hazard.height_m, hazard.size_m[1]),
                 }
                 .to_variant()
+            })
+            .collect()
+    }
+
+    /// 자율 주행을 켜거나 끈다. 성공하면 빈 문자열, 거부하면 사유(`unavailable`, `engine_off`, `not_drive`,
+    /// `emergency`, `off_route`, `arrived`)를 돌려준다. 끄기는 항상 성공하며 해제 기록에 `operator`로 남는다.
+    #[func]
+    fn set_autopilot(&mut self, on: bool) -> GString {
+        let (Some(session), Some(pilot)) = (self.session.as_ref(), self.autopilot.as_mut()) else {
+            return GString::from("unavailable");
+        };
+        if self.run.is_some() {
+            return GString::from("unavailable");
+        }
+        if !on {
+            if pilot.engaged() {
+                pilot.disengage();
+                let tick = session.tick_count();
+                self.record_release(tick, "operator");
+            }
+            return GString::new();
+        }
+        if pilot.engaged() {
+            return GString::new();
+        }
+        let ready = Readiness {
+            engine_on: session.engine_on(),
+            gear: session.state().gear(),
+            emergency: session.emergency_active(),
+        };
+        match pilot.engage(session.motion(), ready) {
+            Ok(()) => {
+                self.base_mut().emit_signal(
+                    "autopilot_changed",
+                    &[true.to_variant(), GString::new().to_variant()],
+                );
+                GString::new()
+            }
+            Err(refusal) => GString::from(refusal.name()),
+        }
+    }
+
+    /// 중간 정류장 정차 지점(후륜축 위치)을 정한다. 꺼져 있을 때만 바꾸며, 받아들인 정류장 수를 돌려준다(못 바꾸면 -1).
+    #[func]
+    fn set_autopilot_stops(&mut self, points: PackedVector3Array) -> i64 {
+        let Some(session) = self.session.as_ref() else {
+            return -1;
+        };
+        if self.autopilot.as_ref().is_none_or(Autopilot::engaged) {
+            return -1;
+        }
+        let stops: Vec<glam::Vec2> = points
+            .as_slice()
+            .iter()
+            .map(|p| glam::Vec2::new(p.x, p.z))
+            .collect();
+        self.autopilot = Autopilot::new(&session.course().route_guidance.points, &stops);
+        self.autopilot
+            .as_ref()
+            .map_or(-1, |pilot| pilot.stop_count() as i64)
+    }
+
+    /// 자율 주행 상태: `available`, `engaged`, `status`(`off`, `cruising`, `curve`, `yielding`, `approaching`,
+    /// `dwelling`, `arrived`), `dwell_s`(정차 남은 초), `stops_served`, `stop_count`, `releases`(해제 횟수), `last_reason`.
+    #[func]
+    fn autopilot_status(&self) -> VarDictionary {
+        let Some(pilot) = self.autopilot.as_ref() else {
+            return vdict! { "available" => false, "engaged" => false, "status" => "off" };
+        };
+        let dwell_s = match pilot.status() {
+            Status::Dwelling(ticks) => f64::from(ticks) / f64::from(EXPECTED_TICKS_PER_SECOND),
+            _ => 0.0,
+        };
+        vdict! {
+            "available" => self.run.is_none(),
+            "engaged" => pilot.engaged(),
+            "status" => pilot.status().name(),
+            "dwell_s" => dwell_s,
+            "stops_served" => pilot.stops_served() as i64,
+            "stop_count" => pilot.stop_count() as i64,
+            "releases" => self.releases.len() as i64,
+            "last_reason" => self.releases.last().map_or("", |release| release.1),
+        }
+    }
+
+    /// 이번 운행의 자율 주행 해제 기록 `[{tick, reason}]`.
+    #[func]
+    fn autopilot_releases(&self) -> VarArray {
+        self.releases
+            .iter()
+            .map(|&(tick, reason)| {
+                vdict! { "tick" => tick as i64, "reason" => reason }.to_variant()
             })
             .collect()
     }
@@ -951,6 +1112,58 @@ impl SimVehicle {
     }
 
     /// 틱 결과를 계약 2절 시그널 표 순서로 보낸다. 시점·디버그 카메라는 틱 시작 값과 비교한다.
+    /// 틱 뒤 자율 주행 상태를 정리한다. 운전자 개입·이탈(`released`)과 비상 정지·기어·시동·충돌을 해제로 기록하고,
+    /// 시작 위치로 돌아가면 끄고 기록을 비운다.
+    fn after_autopilot_tick(&mut self, report: &TickReport, released: Option<&'static str>) {
+        let Some(session) = self.session.as_ref() else {
+            return;
+        };
+        let tick = session.tick_count();
+        let reason = released.or_else(|| {
+            if !self.autopilot.as_ref().is_some_and(Autopilot::engaged) {
+                None
+            } else if session.emergency_active() {
+                Some("emergency")
+            } else if !session.engine_on() {
+                Some("engine")
+            } else if session.state().gear() != Gear::Drive {
+                Some("gear")
+            } else if report.collided.is_some() {
+                Some("collision")
+            } else {
+                None
+            }
+        });
+        let Some(pilot) = self.autopilot.as_mut() else {
+            return;
+        };
+        if report.course_reset {
+            let was_on = pilot.engaged();
+            pilot.reset();
+            self.releases.clear();
+            if was_on {
+                self.base_mut().emit_signal(
+                    "autopilot_changed",
+                    &[false.to_variant(), GString::from("reset").to_variant()],
+                );
+            }
+            return;
+        }
+        if let Some(reason) = reason {
+            pilot.disengage();
+            self.record_release(tick, reason);
+        }
+    }
+
+    /// 해제 기록을 남기고 `autopilot_changed(false, reason)`을 보낸다.
+    fn record_release(&mut self, tick: u64, reason: &'static str) {
+        self.releases.push((tick, reason));
+        self.base_mut().emit_signal(
+            "autopilot_changed",
+            &[false.to_variant(), GString::from(reason).to_variant()],
+        );
+    }
+
     fn emit_report(
         &mut self,
         report: &TickReport,
