@@ -1,25 +1,20 @@
 ﻿param(
     [Parameter(Mandatory=$true)][string]$Bundle,
     [Parameter(Mandatory=$true)][string]$OutputDir,
-    [string]$PrivateKeyFile = '',
+    [Parameter(Mandatory=$true)][string]$PrivateKeyFile,
     [Parameter(Mandatory=$true)][int]$Version,
     [Parameter(Mandatory=$true)][ValidatePattern('^[a-f0-9]{40}$')][string]$Commit,
     [ValidatePattern('^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$')][string]$Repository = 'kimdonghwandeveloper-cmd/self-driving_sim',
     [switch]$Publish,
     [switch]$PrepareOnly,
-    [switch]$ResumeDraft,
-    [string]$EnvFile = ''
+    [switch]$ResumeDraft
 )
 $ErrorActionPreference = 'Stop'
-. "$PSScriptRoot/release-env.ps1"
-if (-not $EnvFile) { $EnvFile = Join-Path (Split-Path $PSScriptRoot -Parent) '.env' }
-$localSettings = Read-ReleaseEnv $EnvFile
-if ([string]::IsNullOrWhiteSpace($env:GITHUB_TOKEN) -and $localSettings.GITHUB_TOKEN) { $env:GITHUB_TOKEN = $localSettings.GITHUB_TOKEN }
-if (-not $PrivateKeyFile) { $PrivateKeyFile = $localSettings.SIMULATOR_SIGNING_KEY_FILE }
-if (-not $PrivateKeyFile) { throw 'Signing key path is required in .env or -PrivateKeyFile' }
-if (-not $PSBoundParameters.ContainsKey('Repository') -and $localSettings.SIMULATOR_GITHUB_REPOSITORY) { $Repository = $localSettings.SIMULATOR_GITHUB_REPOSITORY }
-if ($Repository -notmatch '^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$') { throw 'Invalid release repository' }
-if (-not $PrepareOnly -and [string]::IsNullOrWhiteSpace($env:GITHUB_TOKEN)) { throw 'GITHUB_TOKEN is required for upload; it is never embedded in the simulator' }
+# 서명 키는 -PrivateKeyFile로만 받는다. 업로드 토큰은 GITHUB_TOKEN 환경 변수, 없으면 로그인된 gh에서 받고 출력하지 않는다.
+if (-not $PrepareOnly -and [string]::IsNullOrWhiteSpace($env:GITHUB_TOKEN) -and (Get-Command gh -ErrorAction SilentlyContinue)) {
+    $env:GITHUB_TOKEN = (& gh auth token 2>$null | Select-Object -First 1)
+}
+if (-not $PrepareOnly -and [string]::IsNullOrWhiteSpace($env:GITHUB_TOKEN)) { throw 'GITHUB_TOKEN or a logged-in gh is required for upload; it is never embedded in the simulator' }
 & "$PSScriptRoot/publish-update.ps1" -Bundle $Bundle -OutputDir $OutputDir -PrivateKeyFile $PrivateKeyFile -Version $Version -GitHubAssets
 $output = (Resolve-Path -LiteralPath $OutputDir).Path
 $bundlePath = (Resolve-Path -LiteralPath $Bundle).Path
