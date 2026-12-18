@@ -17,7 +17,6 @@ const YEOSU_PARK_COURSE := "map:assets/maps/yeosu/park.toml"
 const YEOSU_SHUTTLE_COURSE := "map:assets/maps/yeosu/shuttle.toml"
 const YeosuStops = preload("res://presentation/yeosu_stops.gd")
 const YeosuLanes = preload("res://presentation/yeosu_lanes.gd")
-const WALK_NOTICE := "보행 전용 구역 진입 · 즉시 정차하세요"
 ## 내 맵 도로 코스에서 차가 도로 면 밖(열린 막다른 끝 너머)에 있을 때 HUD에 보일 안내와 도로 면 격자 칸 크기(m).
 const OFF_ROAD_NOTICE := "도로 이탈 · 맵 도로 밖입니다"
 const ROAD_CELL_M := 20.0
@@ -465,9 +464,8 @@ func _process(_delta: float) -> void:
 		lane = park_lanes.usage_at(vehicle.position, on_road(vehicle.position))
 	elif not road_cells.is_empty() and not on_road(vehicle.position):
 		lane = "outside"
-	if lane == "pedestrian":
-		hud.text += "\n" + WALK_NOTICE
-	elif lane == "outside":
+	# 보도블록 구역은 차도 지나갈 수 있어 경고하지 않는다(사용자 결정 2026-12-18).
+	if lane == "outside":
 		hud.text += "\n" + OFF_ROAD_NOTICE
 	var impact_line := _impact_line(vehicle.call("last_impact"), int(vehicle.call("tick_count")))
 	if not impact_line.is_empty():
@@ -493,9 +491,7 @@ func _refresh_dashboard(lane := "") -> void:
 		alerts.append(pedestrian_alert)
 	if bool(vehicle.call("emergency_active")):
 		alerts.append("비상 정지 작동 · Backspace로 해제")
-	if lane == "pedestrian":
-		alerts.append(WALK_NOTICE)
-	elif lane == "outside":
+	if lane == "outside":
 		alerts.append(OFF_ROAD_NOTICE)
 	var impact := _impact_line(vehicle.call("last_impact"), int(vehicle.call("tick_count")))
 	if not impact.is_empty():

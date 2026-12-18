@@ -163,11 +163,11 @@ pub struct DriveSession {
 impl DriveSession {
     /// 코스와 차량 설정으로 초기 상태(시동 OFF, P, 비상 정지 없음, 코스 시작 자세, 틱 0)의 세션을 만든다.
     pub fn new(course: CourseDef, config: &VehicleConfig) -> Self {
-        // 사용자 제작 맵 도로의 낮은 연석은 저속에서 넘을 수 있다(4-11b).
+        // 연석은 종류와 속력에 상관없이 차가 넘어갈 수 있다(사용자 결정 2026-12-18). 벽·가벽·장애물만 막는다.
         let low_curbs = course
             .colliders
             .iter()
-            .map(|collider| collider.kind == ColliderKind::LowCurb)
+            .map(|collider| matches!(collider.kind, ColliderKind::Curb | ColliderKind::LowCurb))
             .collect();
         let obstacles = ObstacleGrid::with_low_curbs(course.collision_rects(), low_curbs);
         let motion = course.start;
@@ -549,10 +549,11 @@ mod tests {
         ];
         let inputs = [
             (64 * 3, throttle(1.0)),
+            // 연석은 넘어가므로 코스 안에 남아 끝 벽에 닿도록 조향은 작게 준다.
             (
                 64,
                 VehicleInput {
-                    steering: 0.6,
+                    steering: 0.05,
                     throttle: 0.5,
                     ..VehicleInput::default()
                 },

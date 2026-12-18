@@ -11,6 +11,12 @@ const ROUTE_COLOR := Color("58c4ef")
 var overview := false
 
 var lines: Array[PackedVector2Array] = []
+## 선마다 한 번 계산해 둔 지면 좌표 범위. 화면 밖 선을 그리지 않는 데 쓴다.
+var _line_bounds: Array[Rect2] = []
+## 배경과 도로선만 그리는 뒤쪽 판. 배율·중심·회전·크기가 바뀔 때만 다시 그린다.
+var _roads := Control.new()
+## 뒤쪽 판을 마지막으로 그린 배율·중심·회전·크기.
+var _roads_key := []
 var route_points := PackedVector2Array()
 var route_distances := PackedFloat32Array()
 var progress_m := 0.0
@@ -30,6 +36,11 @@ func _ready() -> void:
 	mouse_filter = Control.MOUSE_FILTER_IGNORE
 	clip_contents = true
 	resized.connect(queue_redraw)
+	_roads.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_roads.show_behind_parent = true
+	_roads.set_anchors_preset(Control.PRESET_FULL_RECT)
+	_roads.draw.connect(_draw_roads)
+	add_child(_roads)
 
 
 ## 도로 띠·교차로·사각 노면에서 표시 선을 한 번 추출한다.
@@ -72,9 +83,13 @@ func configure(data: Dictionary) -> void:
 	progress_m = 0.0
 	_update_progress()
 	bounds = Rect2(vehicle_position, Vector2.ZERO)
+	_line_bounds.clear()
 	for line in lines:
+		var box := Rect2(line[0], Vector2.ZERO)
 		for point in line:
-			bounds = bounds.expand(point)
+			box = box.expand(point)
+		_line_bounds.append(box)
+		bounds = bounds.merge(box)
 	var target: Dictionary = data.get("goal", {})
 	has_goal = not target.is_empty()
 	if has_goal:
@@ -86,6 +101,7 @@ func configure(data: Dictionary) -> void:
 		var projection := _project_route(goal, route_distances[-1])
 		goal_progress_m = _projected_distance(projection)
 	bounds = bounds.grow(3.0)
+	_roads_key = []
 	queue_redraw()
 
 
@@ -176,14 +192,13 @@ func _goal_arrow_position(target: Vector2) -> Vector2:
 
 ## 도로 윤곽, 목표와 진행 방향 화살표를 그린다. 배경 지도 타일은 사용하지 않는다.
 func _draw() -> void:
-	draw_style_box(_background(), Rect2(Vector2.ZERO, size))
 	var fit := _fit_scale()
 	var follow := _follows_vehicle(fit)
-	for line in lines:
-		var screen := PackedVector2Array()
-		for point in line:
-			screen.append(_to_screen(point, follow, fit))
-		draw_polyline(screen, Color("8aa5b8"), 1.5, true)
+	# 차가 움직여도 배율·중심·회전이 그대로면(전체 보기) 도로선은 다시 그리지 않는다.
+	var key := [LOCAL_SCALE if follow else fit, vehicle_position if follow else bounds.get_center(), heading if follow and heading_up else 0.0, size]
+	if key != _roads_key:
+		_roads_key = key
+		_roads.queue_redraw()
 	_draw_route(follow, fit)
 	if has_goal:
 		var target := _to_screen(goal, follow, fit)
@@ -198,6 +213,23 @@ func _draw() -> void:
 	_draw_arrow(point, 0.0 if rotated else -heading, Color("72e5ce"))
 	var title := "코스 · 진행 ↑" if rotated else "코스 · 북 ↑"
 	draw_string(ThemeDB.fallback_font, Vector2(8, 15), title, HORIZONTAL_ALIGNMENT_LEFT, -1, 10, Color("adc1d0"))
+
+
+## 배경과 도로선을 뒤쪽 판에 그린다. 점마다 좌표를 바꾸지 않고 변환 행렬로 옮기며, 화면 밖 선은 건너뛴다.
+func _draw_roads() -> void:
+	_roads.draw_style_box(_background(), Rect2(Vector2.ZERO, size))
+	if _roads_key.is_empty():
+		return
+	var zoom: float = _roads_key[0]
+	var origin: Vector2 = _roads_key[1]
+	var angle: float = _roads_key[2]
+	var reach := size.length() * 0.5 / zoom + 8.0
+	var view := Rect2(origin - Vector2(reach, reach), Vector2(reach, reach) * 2.0)
+	_roads.draw_set_transform_matrix(Transform2D(angle, Vector2(zoom, zoom), 0.0, size * 0.5 + Vector2(0, 6)) * Transform2D(0.0, -origin))
+	for i in lines.size():
+		if _line_bounds[i].intersects(view, true):
+			_roads.draw_polyline(lines[i], Color("8aa5b8"), 1.5 / zoom, true)
+	_roads.draw_set_transform_matrix(Transform2D.IDENTITY)
 
 
 ## 투영한 곳에서 경로를 나누어 지나온 선과 남은 선을 다른 색으로 그린다.
