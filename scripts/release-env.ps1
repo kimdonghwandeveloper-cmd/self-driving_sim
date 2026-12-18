@@ -9,7 +9,8 @@ function Read-ReleaseEnv([string]$Path) {
         if ($trimmed -eq '' -or $trimmed.StartsWith('#')) { continue }
         if ($trimmed -notmatch '^([A-Z_][A-Z0-9_]*)\s*=\s*(.*)$') { throw "Invalid release env syntax at line $lineNumber" }
         $name = $Matches[1]; $value = $Matches[2].Trim()
-        if ($name -notin @('GITHUB_TOKEN','SIMULATOR_SIGNING_KEY_FILE','SIMULATOR_GITHUB_REPOSITORY')) { throw "Unsupported release env name at line $lineNumber" }
+        # 같은 .env에 있는 다른 기능의 키(예: 지도 API 키)는 값을 보관하지 않고 건너뛴다.
+        if ($name -notin @('GITHUB_TOKEN','SIMULATOR_SIGNING_KEY_FILE','SIMULATOR_GITHUB_REPOSITORY')) { continue }
         if ($settings.ContainsKey($name)) { throw "Duplicate release env name at line $lineNumber" }
         if ($value.StartsWith('"') -or $value.StartsWith("'")) {
             if ($value.Length -lt 2 -or $value[$value.Length-1] -ne $value[0]) { throw "Unclosed release env quote at line $lineNumber" }

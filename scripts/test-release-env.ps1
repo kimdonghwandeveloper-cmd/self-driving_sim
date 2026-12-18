@@ -6,13 +6,18 @@ $path=Join-Path ([IO.Path]::GetTempPath()) ('sim-env-test-'+[guid]::NewGuid().To
 $settings=Read-ReleaseEnv $path
 if($settings.GITHUB_TOKEN -ne 'test=value' -or $settings.SIMULATOR_SIGNING_KEY_FILE -ne 'C:/path with spaces/key.xml'){throw 'Quoted value parsing failed'}
 $checks=1
-foreach($bad in @("GITHUB_TOKEN=secret-marker`nGITHUB_TOKEN=duplicate",'GITHUB_TOKEN="secret-marker','invalid secret-marker','OTHER=secret-marker')) {
+foreach($bad in @("GITHUB_TOKEN=secret-marker`nGITHUB_TOKEN=duplicate",'GITHUB_TOKEN="secret-marker','invalid secret-marker')) {
  [IO.File]::WriteAllText($path,$bad)
  $failed=$false
  try{$null=Read-ReleaseEnv $path}catch{$failed=$true;if($_.Exception.Message.Contains('secret-marker')){throw 'Value exposed in diagnostic'}}
  if(-not $failed){throw 'Invalid input accepted'}
  $checks++
 }
+# 게시와 무관한 키는 오류 없이 건너뛰고 값을 결과에 남기지 않는다.
+[IO.File]::WriteAllText($path,"VWORLD_API_KEY=secret-marker`nOTHER=`"unclosed`nGITHUB_TOKEN=t")
+$settings=Read-ReleaseEnv $path
+if($settings.Count -ne 1 -or $settings.GITHUB_TOKEN -ne 't'){throw 'Unrelated env names were not skipped'}
+$checks++
 [IO.File]::WriteAllText($path,'GITHUB_TOKEN=$(throw ''must-not-execute'')')
 $settings=Read-ReleaseEnv $path
 if($settings.GITHUB_TOKEN -cne '$(throw ''must-not-execute'')'){throw 'Literal value changed'}
