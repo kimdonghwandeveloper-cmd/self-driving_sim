@@ -26,9 +26,9 @@ const YEOSU_BACKGROUND = preload("res://assets/maps/yeosu-expo/background.glb")
 const CONVENTION_BACKGROUND_PATH := "res://assets/maps/yeosu-expo/convention-background.glb"
 const CONVENTION_PREFIX := "map:testdata/yeosu-expo/convention/"
 const CONVENTION_COURSES := {
-    "north-access": "북측 진입로", "central-gallery": "중앙 갤러리 통로",
-    "south-plaza": "남측 광장 진입로", "west-link": "서측 연결 통로",
-    "east-plaza": "동측 광장 연결로", "west-crossing": "국제관 서측 횡단 통로",
+	"north-access": "북측 진입로", "central-gallery": "중앙 갤러리 통로",
+	"south-plaza": "남측 광장 진입로", "west-link": "서측 연결 통로",
+	"east-plaza": "동측 광장 연결로", "west-crossing": "국제관 서측 횡단 통로",
 }
 
 ## 코스 범위 밖으로 바닥을 더 까는 여백(m).
@@ -46,6 +46,10 @@ const IMPACT_SHOW_TICKS := 192
 const IMPACT_TEXT := "충돌 · 속도 변화 %.1f m/s · 충격량 %.1f kN·s (임시값, 실제 충돌 거동 아님)"
 ## HUD 이동 방향을 "정지"로 보일 속도 크기 상한(m/s, 표시용 임시값).
 const MOVING_THRESHOLD_MPS := 0.01
+## 자율 주행 상태(`SimVehicle.autopilot_status().status`)와 해제 사유의 화면 이름.
+const AUTOPILOT_STATUS := {"cruising": "주행", "curve": "곡선 감속", "yielding": "보행자 양보", "approaching": "정차 준비", "dwelling": "정류장 정차", "arrived": "도착"}
+const AUTOPILOT_REASONS := {"brake": "제동 입력", "steering": "조향 입력", "throttle": "가속 입력", "emergency": "비상 정지", "gear": "기어 조작", "engine": "시동 조작", "collision": "충돌", "off_route": "경로 이탈", "operator": "O 키로 끔", "reset": "시작 위치 복귀"}
+const AUTOPILOT_REFUSALS := {"unavailable": "이 코스에서는 쓸 수 없습니다", "engine_off": "시동을 켜세요", "not_drive": "기어를 D로 두세요", "emergency": "비상 정지를 해제하세요", "off_route": "안내선 위에서 진행 방향으로 세우세요", "arrived": "이미 도착했습니다"}
 ## 지도 코스(`map:`)를 열지 못했을 때 대신 여는 개발 코스와 안내 문구(Bevy `--course map:` 대체와 같음, 4-6).
 const FALLBACK_COURSE := "training"
 ## 보정 측정(2-5)을 보여 주는 코스와 그 상자 제목.
@@ -101,6 +105,8 @@ var hazard_nodes := {}
 var _pedestrian_styles := {}
 var pedestrian_alert := ""
 var is_preview := false
+## 이번 주행에서 자율 주행을 한 번이라도 켰는지(도착 결과에 해제 요약을 붙인다).
+var autopilot_used := false
 var failure := ""
 ## 지도 코스 대신 개발 코스를 열었을 때의 안내. 대체하지 않았으면 빈 문자열.
 var fallback_notice := ""
@@ -166,6 +172,7 @@ func start(course_name: String, force_preview: bool = false) -> void:
 			scene_content.add_child(park_stops)
 			park_stops.build()
 			vehicle.connect("course_reset", park_stops.reset)
+			_set_autopilot_stops()
 			ground.material_override = CourseMesh.material(Color("619eb6"))
 			ground.position.y = -0.6
 			# 항만 수면이 주행 카메라의 원거리 절단면 안에서 끊기지 않게 한다.
@@ -193,6 +200,8 @@ func start(course_name: String, force_preview: bool = false) -> void:
 		vehicle.connect("debug_camera_toggled", rig.set_external)
 		vehicle.connect("course_failed", _fail)
 		vehicle.connect("command_rejected", _command_rejected)
+		if vehicle.has_signal("autopilot_changed"):
+			vehicle.connect("autopilot_changed", _on_autopilot_changed)
 		rig.apply_view(str(vehicle.call("view")))
 		rig.set_external(bool(vehicle.call("debug_camera")))
 	var warnings := Array(vehicle.call("config_warnings"))
@@ -442,6 +451,9 @@ func _process(_delta: float) -> void:
 		"있음" if vehicle.call("in_contact") else "없음",
 		"외부" if rig.external else VIEW_NAMES.get(rig.current_view, rig.current_view)]
 	hud.text += "    이동 " + _movement(float(vehicle.call("speed_mps")))
+	var pilot_line := autopilot_text(vehicle.call("autopilot_status"))
+	if not pilot_line.is_empty():
+		hud.text += "\n" + pilot_line
 	hud.add_theme_color_override("font_color", Color("ff8a7a") if emergency else Color.WHITE)
 	if rig.external:
 		hud.text += "\n" + EXTERIOR_NOTICE
@@ -493,7 +505,7 @@ func _refresh_dashboard(lane := "") -> void:
 	dashboard.update_state(float(vehicle.call("speed_kmh")), str(vehicle.call("gear")),
 		hud.text, metrics, float(vehicle.call("tick_count")) / 64.0, {
 			"engine_on": bool(vehicle.call("engine_on")),
-			"view": ("탑다운" if rig.external else VIEW_NAMES.get(rig.current_view, "전방")) + (" · 셔틀차로" if lane == "shuttle" else ""),
+			"view": ("자율 주행 · " if bool((vehicle.call("autopilot_status") as Dictionary).get("engaged", false)) else "") + ("탑다운" if rig.external else VIEW_NAMES.get(rig.current_view, "전방")) + (" · 셔틀차로" if lane == "shuttle" else ""),
 			"alert": "\n".join(alerts),
 		})
 	dashboard.update_vehicle(vehicle.position, vehicle.rotation.y)
@@ -726,6 +738,8 @@ func _on_goal_reached(elapsed_s: float, avg_cte_m: float, max_cte_m: float, impa
 	})
 	if park_stops != null and current_course == YEOSU_SHUTTLE_COURSE:
 		arrival_panel.lines.text += "\n중간 정류장 정차 %d / 2" % park_stops.served
+	if autopilot_used:
+		arrival_panel.lines.text += "\n" + release_summary(vehicle.call("autopilot_releases"))
 
 ## 시나리오·노면 안내 전환과 미리보기 키를 처리한다. 주행 입력은 만들지 않는다.
 func _unhandled_key_input(event: InputEvent) -> void:
@@ -733,6 +747,10 @@ func _unhandled_key_input(event: InputEvent) -> void:
 		return
 	if event.physical_keycode in SCENARIO_KEYS and _has_scenario():
 		_scenario_action(SCENARIO_KEYS[event.physical_keycode])
+		get_viewport().set_input_as_handled()
+		return
+	if event.physical_keycode == KEY_O and not is_preview and not _has_scenario():
+		toggle_autopilot()
 		get_viewport().set_input_as_handled()
 		return
 	if event.physical_keycode == KEY_G and is_instance_valid(route_overlay) and route_overlay.has_route() and not _has_scenario():
@@ -784,6 +802,59 @@ func _backdrop() -> PanelContainer:
 func _dismiss_warnings() -> void:
 	warnings_label.hide()
 	dismiss.hide()
+## 자율 주행을 켜거나 끈다. 거부되면 사유를 잠시 보인다.
+func toggle_autopilot() -> void:
+	var status: Dictionary = vehicle.call("autopilot_status")
+	var refusal := str(vehicle.call("set_autopilot", not bool(status.get("engaged", false))))
+	if not refusal.is_empty():
+		_show_notice("자율 주행 불가: " + str(AUTOPILOT_REFUSALS.get(refusal, refusal)))
+
+## 자율 주행 켜짐·꺼짐 시그널을 받아 알린다. 운전자 개입으로 꺼지면 사유를 경고로 보인다.
+func _on_autopilot_changed(engaged: bool, reason: String) -> void:
+	if engaged:
+		autopilot_used = true
+		_show_notice("자율 주행 시작 · 제동·조향·가속 입력이나 O 키로 넘겨받습니다")
+	elif reason != "reset":
+		_show_notice("자율 주행 해제 · " + str(AUTOPILOT_REASONS.get(reason, reason)) + " · 수동 운전 중")
+
+## 셔틀 코스의 중간 정류장 노란 칸 중심(후륜축 정차 위치)을 자율 주행 정차 지점으로 넘긴다.
+func _set_autopilot_stops() -> void:
+	var bays := PackedVector3Array()
+	for i in range(1, park_stops.get_child_count() - 1):
+		bays.append(park_stops.get_child(i).to_global(Vector3(1.5, 0, 0)))
+	vehicle.call("set_autopilot_stops", bays)
+
+## 자율 주행 상태 사전을 HUD 한 줄로 바꾼다. 쓸 수 없는 코스면 빈 문자열.
+static func autopilot_text(status: Dictionary) -> String:
+	if not bool(status.get("available", false)):
+		return ""
+	if not bool(status.get("engaged", false)):
+		return "자율 주행 꺼짐 · O 키로 켜기"
+	var name := str(AUTOPILOT_STATUS.get(str(status.status), status.status))
+	if str(status.status) == "dwelling":
+		name += " %.1f초" % float(status.dwell_s)
+	return "자율 주행 중 · %s · 정류장 %d / %d" % [name, int(status.stops_served), int(status.stop_count)]
+
+## 해제 기록을 도착 결과 한 줄로 요약한다.
+static func release_summary(releases: Array) -> String:
+	if releases.is_empty():
+		return "자율 주행 해제 없음"
+	var counts := {}
+	for release: Dictionary in releases:
+		var name := str(AUTOPILOT_REASONS.get(str(release.reason), release.reason))
+		counts[name] = int(counts.get(name, 0)) + 1
+	var parts := PackedStringArray()
+	for name in counts:
+		parts.append("%s %d" % [name, counts[name]])
+	return "자율 주행 해제 %d회 (%s)" % [releases.size(), ", ".join(parts)]
+
+## 안내 문구를 4초 동안 HUD와 계기판 경고에 보인다.
+func _show_notice(message: String) -> void:
+	command_notice = message
+	command_notice_until = Time.get_ticks_msec() + 4000
+	if is_instance_valid(dashboard):
+		dashboard.show_alert(command_notice)
+
 ## 명령 거부 사유를 잠시 표시하며 상태 처리는 Rust에 맡긴다.
 func _command_rejected(command: String, _source: String, reason: String) -> void:
 	command_notice = "%s: %s" % [command, reason]

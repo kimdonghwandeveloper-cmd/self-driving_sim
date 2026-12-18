@@ -193,6 +193,11 @@ impl DriveSession {
         }
     }
 
+    /// 차량 운동 설정(축간거리·최대 조향각 등).
+    pub fn params(&self) -> &DynamicsParams {
+        &self.params
+    }
+
     /// 주행과 화면이 함께 사용할 코스 고도를 설정한다.
     pub fn set_elevation(&mut self, elevation: Option<RoadElevation>) {
         self.elevation = elevation;

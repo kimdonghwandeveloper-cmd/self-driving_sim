@@ -122,7 +122,7 @@ func _button(parent: Control, button: Button, text: String, action: Callable, pr
 ## 실제 기본 키 설정과 일치하는 도움말 및 읽기 전용 환경 안내 창을 만든다.
 func _build_dialogs() -> void:
 	_controls_dialog.title = "기본 조작법 · config/input.toml에서 변경 가능"
-	_controls_dialog.dialog_text = "Enter: 시동 켜기/끄기\nJ: D · L: R · K: N · I: P\nW/↑: 선택한 기어 방향으로 가속\nS/↓: D·R 공통 제동 (후진 기어 전환 아님)\nA/D, ←/→: 조향\nSpace: 비상 정지 · Backspace: 비상 정지 해제\nR: 정지 후 시작 위치 복귀\n1/2/3/4: 전방/후방/좌/우 · C: 탑다운 보기\nF5/F6/F7/F8: 시나리오 시작/일시정지/재시작/종료\nEsc: 메뉴 복귀"
+	_controls_dialog.dialog_text = "Enter: 시동 켜기/끄기\nJ: D · L: R · K: N · I: P\nW/↑: 선택한 기어 방향으로 가속\nS/↓: D·R 공통 제동 (후진 기어 전환 아님)\nA/D, ←/→: 조향\nSpace: 비상 정지 · Backspace: 비상 정지 해제\nR: 정지 후 시작 위치 복귀\n1/2/3/4: 전방/후방/좌/우 · C: 탑다운 보기\nO: 자율 주행 켜기/끄기 (지도 코스 · 제동·조향·가속 입력 시 해제)\nF5/F6/F7/F8: 시나리오 시작/일시정지/재시작/종료\nEsc: 메뉴 복귀"
 	_settings_dialog.title = "실행 환경 안내"
 	_settings_dialog.dialog_text = "차량 물리: 초당 64틱\n시점: 실내 기본 · C키로 탑다운 전환\n입력 설정: config/input.toml\n차량 설정: config/vehicle.toml\n카메라 설정: config/camera.toml\n이 창은 안내용이며 설정 파일을 변경하지 않습니다."
 	add_child(_controls_dialog)
