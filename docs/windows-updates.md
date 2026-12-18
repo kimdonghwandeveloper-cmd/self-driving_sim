@@ -6,7 +6,7 @@
 - 설치 ZIP: https://github.com/kimdonghwandeveloper-cmd/self-driving_sim/releases/download/sim-v1/Simulator-Windows-v1.zip
 - ZIP 크기 261,402,412바이트, SHA-256 `be7a5c947be4ef8ccaa139aaadde878f02e961124976280063e8116f553dbce9`. GitHub 공개 API의 digest/크기를 로컬과 대조했다.
 - ZIP 전체를 풀고 `Simulator.exe`를 실행한다. 공개 키와 GitHub latest 채널이 설정되어 있다. 배포에는 토큰·개인 키·.env가 포함되지 않는다.
-- 게시 스크립트는 저장소 `.env`를 자동으로 읽는다. 명시한 `-PrivateKeyFile`/`-Repository` 인자가 우선이며, GITHUB_TOKEN은 이미 설정한 프로세스 환경 변수가 있으면 유지한다. 값을 출력하거나 코드로 실행하지 않는다.
+- 게시 스크립트는 `.env`를 읽지 않는다(2026-12-18 제거, `release-env.ps1`·`test-release-env.ps1` 삭제). 서명 키는 `-PrivateKeyFile`로 반드시 넘긴다. 업로드 토큰은 프로세스 환경 변수 `GITHUB_TOKEN`, 없으면 로그인된 `gh auth token`에서 받으며 값을 출력하지 않는다.
 - 운영 RSA 키는 사용자의 로컬 Signing 폴더에 보존했다. 토큰 인증/저장소 접근 및 실제 draft 생성·업로드로 게시 권한을 확인했다.
 - 최신 시험: env 파서 7개, 업데이트 36개, 패키징 안전성 92개, 실제 번들 CLI/Godot 6개 통과.
 - 공개 후 무인증 HTTPS로 manifest 서명 검증과 실제 업데이트 적용을 통과했다. 입력 168파일 중 2파일을 실제 다운로드하고 나머지는 재사용/빈 파일 생성했다. 실제 Godot smoke 검사와 설정·저장 경로 보존도 통과했다. 원본 번들 대신 임시 설치를 사용했다.
@@ -18,10 +18,8 @@
 
 | 파일 | 위치 | 내용 |
 | --- | --- | --- |
-| `scripts/release-env.ps1` | 1줄부터 신규 | 허용 키만 코드 실행 없이 읽고 비밀 값 없는 오류 반환 |
-| `scripts/test-release-env.ps1` | 1줄부터 신규 | 인용·중복·문법·값 비노출·코드 실행 방지 시험 |
 | `scripts/test-live-release.ps1` | 1줄부터 신규 | 공개 채널 서명·다운로드·실제 엔진·보존 시험 |
-| `scripts/publish-github-release.ps1` | 4, 11줄부터 및 게시 부분 | env 기본값, 원격 커밋, 초안 재개, 페이지/해시 대조, 공개 URL 갱신 |
+| `scripts/publish-github-release.ps1` | 1~18줄 및 게시 부분 | 서명 키 인자 필수·gh 토큰, 원격 커밋, 초안 재개, 페이지/해시 대조, 공개 URL 갱신 |
 | `scripts/publish-update.ps1` | 19줄 이후 | 비밀 env가 포함된 번들 거부, 0바이트 blob 제외 |
 | `scripts/updater-support.ps1` | 93줄 | 빈 파일 로컬 생성 후 해시 검증 |
 | `scripts/test-updater.ps1` | 시험 자료·최초 설치 검사 | 빈 파일 다운로드 불필요 회귀 |
