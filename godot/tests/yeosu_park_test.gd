@@ -118,8 +118,9 @@ func _check_lanes(drive: Drive) -> bool:
 			if actual != kind:
 				printerr("통행 구분 불일치: ", p, " ", actual, " != ", kind)
 				return false
+	# 보도블록 구역은 차도 지나갈 수 있어 경고가 없어야 한다.
 	drive._refresh_dashboard("pedestrian")
-	if drive.dashboard.alert.text != Drive.WALK_NOTICE:
+	if not drive.dashboard.alert.text.is_empty():
 		return false
 	drive._refresh_dashboard("shuttle")
 	return drive.dashboard.alert.text.is_empty() and drive.dashboard.state.text.contains("셔틀차로")
